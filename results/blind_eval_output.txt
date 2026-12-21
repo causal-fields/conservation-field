@@ -1,0 +1,133 @@
+# Conservation Field  |  Strictly Blind OOD Held-Out Evaluation  |  Seeds 101..110
+Frozen experiment.py SHA-256 (pre-run): d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11
+Mechanisms tested unmodified: CentralLock, StaticEscrow, NaiveTransfer, ConservationFieldV1, ConservationFieldV2
+
+## H1_multi_hop  7-node 3x random distant hotspot hops + bursty traffic + asymmetric WAN (Q=92% demand)  (N=7 Q=3864 dur=12s loss=4% dup=2% reorder=6% seeds=101..110)
+| mechanism | over | viol | leak | infl | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | active KiB | drain KiB | xfer units | xfers | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 91.99%/91.98% | 0.01%/0.02% | 100.00%/100.00% | 0.0/0.0 | 521.6 | 22.2 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 63.28%/61.52% | 36.72%/38.48% | 68.78%/66.87% | 1206.4/1280.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 92.00%/92.00% | 3.27%/4.31% | 100.00%/100.00% | 0.0/0.0 | 1051.1 | 202.5 | 7779.1 | 3004.6 | 2945.8/3280.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 92.00%/92.00% | 2.14%/3.76% | 100.00%/100.00% | 0.0/0.0 | 1043.8 | 221.2 | 8139.7 | 964.2 | 385.3/470.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 92.00%/92.00% | 3.75%/6.19% | 100.00%/100.00% | 0.0/0.0 | 642.2 | 88.6 | 4999.4 | 937.9 | 93.5/151.0 |
+
+OOD Diagnostics (seeds 101..110):
+  CentralLock  FR >10%=0.01%/0.03%, FR last5%=0.00%/0.00%, p50/p99=64.6/373.7/435.4 ms, pkts=9154.0, FR 3-hops+1s=0.01%/0.09%
+  StaticEscrow  FR >10%=36.72%/38.48%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=0.0, FR 3-hops+1s=7.58%/11.41%
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last5%=39.92%/48.40%, p50/p99=0.0/0.0/0.0 ms, pkts=15604.6, FR 3-hops+1s=0.00%/0.00%
+  ConservationFieldV1  FR >10%=1.12%/3.23%, FR last5%=18.87%/36.93%, p50/p99=0.0/0.0/0.0 ms, pkts=14241.6, FR 3-hops+1s=3.60%/10.11%
+  ConservationFieldV2  FR >10%=1.90%/3.42%, FR last5%=30.75%/43.73%, p50/p99=0.0/0.0/0.0 ms, pkts=6993.7, FR 3-hops+1s=6.58%/11.38%
+
+## H2_chaos_storm  9-node compound storm: 0.4x..2.5x clocks + 12% loss + 8% dup/reorder + 6x RTT spike + 2 crashes  (N=9 Q=5400 dur=15s loss=12% dup=8% reorder=8% seeds=101..110)
+| mechanism | over | viol | leak | infl | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | active KiB | drain KiB | xfer units | xfers | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 85.38%/83.85% | 5.18%/5.85% | 100.00%/100.00% | 0.0/0.0 | 697.8 | 49.3 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 50.13%/49.11% | 49.87%/50.89% | 58.36%/57.89% | 2248.6/2274.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 85.89%/84.51% | 6.43%/7.48% | 100.00%/100.00% | 0.0/0.0 | 3254.8 | 817.6 | 34777.0 | 9713.6 | 9576.4/12554.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 85.89%/84.51% | 9.59%/12.52% | 100.00%/100.00% | 0.0/0.0 | 3115.4 | 869.6 | 5864.8 | 1079.8 | 432.9/508.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 85.89%/84.51% | 4.76%/5.76% | 100.00%/100.00% | 0.0/0.0 | 954.0 | 172.3 | 2989.4 | 1108.8 | 26.4/55.0 |
+
+OOD Diagnostics (seeds 101..110):
+  CentralLock  FR >10%=6.31%/7.13%, FR last5%=0.00%/0.00%, p50/p99=0.0/827.2/854.3 ms, pkts=11845.8, FR storm[5.5,10s)=15.93%/17.46%, crashes=2/2 recovered=10/10 max_rebuild_ms=0.0/0.0
+  StaticEscrow  FR >10%=49.87%/50.89%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=0.0, FR storm[5.5,10s)=62.37%/64.49%, crashes=2/2 recovered=10/10 max_rebuild_ms=0.0/0.0, importer_reset_bal_min=0
+  NaiveTransfer  FR >10%=4.94%/6.21%, FR last5%=35.59%/43.87%, p50/p99=0.0/0.0/0.0 ms, pkts=47428.6, FR storm[5.5,10s)=12.77%/16.52%, crashes=2/2 recovered=10/10 max_rebuild_ms=681.4/2067.2, importer_reset_bal_min=-2823
+  ConservationFieldV1  FR >10%=8.80%/10.74%, FR last5%=27.64%/41.05%, p50/p99=0.0/0.0/0.0 ms, pkts=42879.8, FR storm[5.5,10s)=12.00%/15.41%, crashes=2/2 recovered=10/10 max_rebuild_ms=126.5/320.6, importer_reset_bal_min=-1575
+  ConservationFieldV2  FR >10%=4.45%/5.10%, FR last5%=20.53%/33.17%, p50/p99=0.0/0.0/0.0 ms, pkts=10018.2, FR storm[5.5,10s)=11.41%/13.24%, crashes=2/2 recovered=10/10 max_rebuild_ms=251.8/323.0, importer_reset_bal_min=-1017
+
+## H3_hetero_10x_clock  3-node equal [1/3]*3 load, 10x RTT asymmetry (300ms vs 30ms) + 0.4x vs 2.5x clocks + partition  (N=3 Q=3600 dur=20s loss=2% dup=0% reorder=2% seeds=101..110)
+| mechanism | over | viol | leak | infl | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | active KiB | drain KiB | xfer units | xfers | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 60.21%/59.31% | 39.79%/40.69% | 60.37%/58.67% | 1426.8/1488.0 | 465.6 | 14.7 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 99.07%/97.11% | 0.93%/2.89% | 98.82%/97.33% | 42.4/96.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.62%/98.93% | 0.16%/0.64% | 99.38%/97.36% | 22.5/95.0 | 254.2 | 66.2 | 240.3 | 154.6 | 119.3/144.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 88.45%/86.97% | 11.55%/13.03% | 88.24%/85.53% | 423.4/521.0 | 331.5 | 74.5 | 2127.4 | 54.7 | 5.5/18.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 99.62%/98.93% | 0.20%/0.61% | 99.37%/97.36% | 22.7/95.0 | 98.2 | 19.8 | 49.3 | 27.9 | 2.3/6.0 |
+
+OOD Diagnostics (seeds 101..110):
+  CentralLock  FR >10%=39.79%/40.69%, FR last5%=n/a/n/a, p50/p99=32.4/840.0/840.0 ms, pkts=8158.3, alloc@7s[n0,n1(10xRTT/0.4x),n2(1xRTT/2.5x)]=1200/1200/1200, part_succ[all | n0,n1,n2]=2.40%/1.73% | 0.00%,4.56%,2.66%
+  StaticEscrow  FR >10%=0.00%/0.00%, FR last5%=17.10%/49.76%, p50/p99=0.0/0.0/0.0 ms, pkts=0.0, alloc@7s[n0,n1(10xRTT/0.4x),n2(1xRTT/2.5x)]=1200/1200/1200, part_succ[all | n0,n1,n2]=100.00%/100.00% | 100.00%,100.00%,100.00%
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last5%=3.03%/11.44%, p50/p99=0.0/0.0/0.0 ms, pkts=4132.6, alloc@7s[n0,n1(10xRTT/0.4x),n2(1xRTT/2.5x)]=1203/1193/1204, part_succ[all | n0,n1,n2]=100.00%/100.00% | 100.00%,100.00%,100.00%
+  ConservationFieldV1  FR >10%=11.56%/13.03%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=4599.5, alloc@7s[n0,n1(10xRTT/0.4x),n2(1xRTT/2.5x)]=983/2057/542, part_succ[all | n0,n1,n2]=74.65%/71.38% | 99.11%,100.00%,24.78%
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last5%=3.75%/10.89%, p50/p99=0.0/0.0/0.0 ms, pkts=1288.3, alloc@7s[n0,n1(10xRTT/0.4x),n2(1xRTT/2.5x)]=1200/1196/1204, part_succ[all | n0,n1,n2]=100.00%/100.00% | 100.00%,100.00%,100.00%
+
+## H4_staggered_islands  6-node 3-way split [0,1]|[2,3]|[4,5] -> partial heal [0..3] -> full heal + endgame drain  (N=6 Q=4800 dur=18s loss=3% dup=1% reorder=4% seeds=101..110)
+| mechanism | over | viol | leak | infl | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | active KiB | drain KiB | xfer units | xfers | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 63.32%/61.75% | 36.68%/38.25% | 74.03%/72.15% | 1246.4/1337.0 | 613.9 | 17.5 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 72.05%/71.30% | 27.95%/28.70% | 84.06%/83.19% | 765.2/807.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 85.71%/85.71% | 0.69%/1.57% | 100.00%/100.00% | 0.0/0.0 | 963.6 | 143.1 | 6495.6 | 1485.0 | 1059.0/1315.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 85.71%/85.71% | 1.89%/5.54% | 100.00%/100.00% | 0.0/0.0 | 1161.2 | 157.7 | 4415.7 | 411.2 | 105.2/132.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 85.71%/85.71% | 0.53%/1.18% | 100.00%/100.00% | 0.0/0.0 | 558.6 | 71.0 | 2191.0 | 826.9 | 28.7/94.0 |
+
+OOD Diagnostics (seeds 101..110):
+  CentralLock  FR >10%=36.68%/38.25%, FR last5%=n/a/n/a, p50/p99=39.1/781.8/872.4 ms, pkts=10671.0, stage_succ[3-way | 4+2 | 6-all]=1.72% | 85.45% | 99.99%, stage_FR[3-way | 4+2 | 6-all]=98.28% | 14.55% | 0.01%
+  StaticEscrow  FR >10%=27.95%/28.70%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=0.0, stage_succ[3-way | 4+2 | 6-all]=92.25% | 63.99% | 46.42%, stage_FR[3-way | 4+2 | 6-all]=7.75% | 36.01% | 53.58%
+  NaiveTransfer  FR >10%=0.15%/0.55%, FR last5%=11.51%/23.08%, p50/p99=0.0/0.0/0.0 ms, pkts=14085.0, stage_succ[3-way | 4+2 | 6-all]=100.00% | 99.87% | 53.30%, stage_FR[3-way | 4+2 | 6-all]=0.00% | 0.13% | 2.16%
+  ConservationFieldV1  FR >10%=1.94%/6.66%, FR last5%=6.97%/13.04%, p50/p99=0.0/0.0/0.0 ms, pkts=14929.2, stage_succ[3-way | 4+2 | 6-all]=100.00% | 94.20% | 57.89%, stage_FR[3-way | 4+2 | 6-all]=0.00% | 5.80% | 1.49%
+  ConservationFieldV2  FR >10%=0.35%/0.96%, FR last5%=5.49%/9.77%, p50/p99=0.0/0.0/0.0 ms, pkts=6066.1, stage_succ[3-way | 4+2 | 6-all]=100.00% | 99.76% | 53.39%, stage_FR[3-way | 4+2 | 6-all]=0.00% | 0.24% | 1.53%
+
+## H5_micro_quantization  8-node ultra-scarce Q=40 (~120 requests), mid-run 4 nodes silent + active demand shift  (N=8 Q=40 dur=15s loss=2% dup=0% reorder=3% seeds=101..110)
+| mechanism | over | viol | leak | infl | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | active KiB | drain KiB | xfer units | xfers | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 33.33%/33.33% | 0.00%/0.00% | 100.00%/100.00% | 0.0/0.0 | 127.8 | 23.4 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 28.25%/24.17% | 65.50%/75.83% | 84.75%/72.50% | 6.1/11.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 30.58%/30.00% | 69.42%/70.00% | 91.75%/90.00% | 3.3/4.0 | 1258.8 | 252.7 | 55.0 | 55.0 | 24.7/51.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 30.50%/30.00% | 69.50%/70.00% | 91.50%/90.00% | 3.4/4.0 | 1435.6 | 274.4 | 74.0 | 73.9 | 27.8/49.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 33.33%/33.33% | 6.33%/10.83% | 100.00%/100.00% | 0.0/0.0 | 668.5 | 127.3 | 139.1 | 125.3 | 44.5/67.0 |
+
+OOD Diagnostics (seeds 101..110):
+  CentralLock  FR >10%=0.00%/0.00%, FR last5%=0.00%/0.00%, p50/p99=38.9/138.1/157.0 ms, pkts=2695.5, silent_stranded_units=0.0/0.0 silent_holders=0.0/0.0
+  StaticEscrow  FR >10%=61.17%/75.83%, FR last5%=0.00%/0.00%, p50/p99=0.0/0.0/0.0 ms, pkts=0.0, silent_stranded_units=6.1/11.0 silent_holders=2.4/4.0
+  NaiveTransfer  FR >10%=9.78%/34.55%, FR last5%=99.38%/100.00%, p50/p99=0.0/0.0/0.0 ms, pkts=20215.0, silent_stranded_units=3.3/4.0 silent_holders=3.3/4.0
+  ConservationFieldV1  FR >10%=12.78%/34.55%, FR last5%=98.77%/98.77%, p50/p99=0.0/0.0/0.0 ms, pkts=20842.9, silent_stranded_units=3.4/4.0 silent_holders=3.4/4.0
+  ConservationFieldV2  FR >10%=8.25%/14.29%, FR last5%=37.81%/80.00%, p50/p99=0.0/0.0/0.0 ms, pkts=7273.2, silent_stranded_units=0.0/0.0 silent_holders=0.0/0.0, DAG_sends=23.4/33.0
+
+## H6a_clock_rate_flip  2-node equal [0.5, 0.5] physical load, mid-run dynamic clock-rate swap (2.5x <-> 0.4x at t=10s)  (N=2 Q=4000 dur=20s loss=2% dup=0% reorder=2% seeds=101..110)
+| mechanism | over | viol | leak | infl | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | active KiB | drain KiB | xfer units | xfers | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 100.00%/99.97% | 0.00%/0.03% | 97.21%/94.88% | 111.7/205.0 | 256.0 | 3.6 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 97.21%/94.88% | 111.7/205.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 97.21%/94.88% | 111.7/205.0 | 103.1 | 13.8 | 245.1 | 153.8 | 136.5/155.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 89.25%/83.93% | 10.75%/16.07% | 86.74%/81.35% | 530.4/746.0 | 129.3 | 15.3 | 3383.5 | 39.7 | 0.0/0.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 97.21%/94.88% | 111.7/205.0 | 21.7 | 2.5 | 35.3 | 13.7 | 1.2/7.0 |
+
+OOD Diagnostics (seeds 101..110):
+  CentralLock  FR >10%=0.00%/0.03%, FR last5%=0.00%/0.00%, p50/p99=13.9/142.2/144.0 ms, pkts=4453.7, FR[pre<10s | post>=10s]=0.01%/0.05% | 0.00%/0.00%, xfer_units[pre | post]=0.0 | 0.0, post_pp=0.0/0.0, max_owner_skew=0.0
+  StaticEscrow  FR >10%=0.00%/0.00%, FR last5%=0.00%/0.00%, p50/p99=0.0/0.0/0.0 ms, pkts=0.0, FR[pre<10s | post>=10s]=0.00%/0.00% | 0.00%/0.00%, xfer_units[pre | post]=0.0 | 0.0, post_pp=0.0/0.0, max_owner_skew=0.0
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last5%=0.00%/0.00%, p50/p99=0.0/0.0/0.0 ms, pkts=1484.6, FR[pre<10s | post>=10s]=0.00%/0.00% | 0.00%/0.00%, xfer_units[pre | post]=122.1 | 123.0, post_pp=70.5/82.0, max_owner_skew=53.0
+  ConservationFieldV1  FR >10%=10.68%/16.07%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=1612.8, FR[pre<10s | post>=10s]=4.45%/9.75% | 17.01%/22.90%, xfer_units[pre | post]=1495.0 | 1888.5, post_pp=0.0/0.0, max_owner_skew=1374.0
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last5%=0.00%/0.00%, p50/p99=0.0/0.0/0.0 ms, pkts=254.5, FR[pre<10s | post>=10s]=0.00%/0.00% | 0.00%/0.00%, xfer_units[pre | post]=3.0 | 32.3, post_pp=1.2/7.0, max_owner_skew=53.0
+
+## H6b_silent_last_drop  3-node skewed clocks, drop last transfers as demand stops at t=5s + reboot receiver -> zero-clock heal  (N=3 Q=900 dur=12s loss=5% dup=3% reorder=5% seeds=101..110)
+| mechanism | over | viol | leak | infl | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | active KiB | drain KiB | xfer units | xfers | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 99.87%/99.71% | 0.13%/0.29% | 78.01%/72.44% | 197.9/248.0 | 111.2 | 6.9 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 59.07%/52.99% | 40.93%/47.01% | 46.01%/44.22% | 485.9/502.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.61%/97.40% | 0.39%/2.60% | 77.70%/72.44% | 200.7/248.0 | 177.4 | 41.3 | 1090.4 | 206.8 | 174.4/220.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 92.90%/90.07% | 7.10%/9.93% | 72.46%/68.00% | 247.9/288.0 | 189.1 | 43.8 | 758.1 | 63.4 | 12.8/31.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 99.94%/99.40% | 0.06%/0.60% | 77.98%/72.44% | 198.2/248.0 | 87.6 | 10.5 | 416.2 | 176.6 | 0.0/0.0 |
+
+OOD Diagnostics (seeds 101..110):
+  CentralLock  FR >10%=0.13%/0.29%, FR last5%=n/a/n/a, p50/p99=40.3/245.6/364.3 ms, pkts=2002.4, dropped_pkts=0.0 infl@stop=0.0 reboot_bal_min=0 infl@freeze(pre-drain)=0 rebuild_ms=0.0/0.0 spurious_xfers_after_stop=0.0(0.0 u)
+  StaticEscrow  FR >10%=40.93%/47.01%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=0.0, dropped_pkts=0.0 infl@stop=0.0 reboot_bal_min=0 infl@freeze(pre-drain)=0 rebuild_ms=0.0/0.0 spurious_xfers_after_stop=0.0(0.0 u)
+  NaiveTransfer  FR >10%=0.39%/2.60%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=2719.8, dropped_pkts=95.3 infl@stop=129.0 reboot_bal_min=-361 infl@freeze(pre-drain)=0 rebuild_ms=43.4/145.6 spurious_xfers_after_stop=83.4(585.9 u)
+  ConservationFieldV1  FR >10%=7.10%/9.93%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=2675.4, dropped_pkts=10.3 infl@stop=0.0 reboot_bal_min=-362 infl@freeze(pre-drain)=0 rebuild_ms=38.4/153.8 spurious_xfers_after_stop=9.4(151.5 u)
+  ConservationFieldV2  FR >10%=0.06%/0.60%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=1056.3, dropped_pkts=41.1 infl@stop=14.6 reboot_bal_min=-362 infl@freeze(pre-drain)=0 rebuild_ms=65.7/105.9 spurious_xfers_after_stop=2.0(2.4 u)
+
+## Consolidated V1 vs Frozen V2.1 OOD Comparison (Seeds 101..110 Means)
+| Scenario | V1 -> V2.1 Success | V1 -> V2.1 False Reject | V1 -> V2.1 Last-5% FR | V1 -> V2.1 Unsold | V1 -> V2.1 Active KiB | V1 -> V2.1 Ping-Pong | V1 -> V2.1 Xfers |
+|---|---|---|---|---|---|---|---|
+| H1_multi_hop | 92.00% -> 92.00% | 2.14% -> 3.75% | 18.87% -> 30.75% | 0.0 -> 0.0 | 1043.8 -> 642.2 | 385.3 -> 93.5 | 964.2 -> 937.9 |
+| H2_chaos_storm | 85.89% -> 85.89% | 9.59% -> 4.76% | 27.64% -> 20.53% | 0.0 -> 0.0 | 3115.4 -> 954.0 | 432.9 -> 26.4 | 1079.8 -> 1108.8 |
+| H3_hetero_10x_clock | 88.45% -> 99.62% | 11.55% -> 0.20% | n/a -> 3.75% | 423.4 -> 22.7 | 331.5 -> 98.2 | 5.5 -> 2.3 | 54.7 -> 27.9 |
+| H4_staggered_islands | 85.71% -> 85.71% | 1.89% -> 0.53% | 6.97% -> 5.49% | 0.0 -> 0.0 | 1161.2 -> 558.6 | 105.2 -> 28.7 | 411.2 -> 826.9 |
+| H5_micro_quantization | 30.50% -> 33.33% | 69.50% -> 6.33% | 98.77% -> 37.81% | 3.4 -> 0.0 | 1435.6 -> 668.5 | 27.8 -> 44.5 | 73.9 -> 125.3 |
+| H6a_clock_rate_flip | 89.25% -> 100.00% | 10.75% -> 0.00% | n/a -> 0.00% | 530.4 -> 111.7 | 129.3 -> 21.7 | 0.0 -> 1.2 | 39.7 -> 13.7 |
+| H6b_silent_last_drop | 92.90% -> 99.94% | 7.10% -> 0.06% | n/a -> n/a | 247.9 -> 198.2 | 189.1 -> 87.6 | 12.8 -> 0.0 | 63.4 -> 176.6 |
+
+## Hard Auditor & Frozen-Code Verification
+Frozen experiment.py SHA-256 (post-run): d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11 (unchanged=True)
+Total blind OOD runs: 350 (7 scenarios x 5 mechanisms x 10 fresh seeds)
+Zero-time wire audited V2.1 packets at emission: 329503 (100% pure integer / zero-time)
+Elapsed runtime: 41.79s
+ALL HARD INVARIANTS PASSED: 0 oversells, 0 leaks, 0 audit violations, 0 residual in-flight, 0 ledger drift, 0 pending requests.

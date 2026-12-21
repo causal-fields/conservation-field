@@ -713,9 +713,18 @@ class ConservationFieldV1(GossipBase):
 
 
 V2_WAKE = 0.02
-PROBE_GAP = 5
-H_M = 64
-SMOOTH = 1 - math.exp(-1 / 12)
+FANOUT = 2
+PROBE_GAP = 8
+RANGE_EVERY = 8
+H_M = 96
+FRICTION_HORIZON = 8  # flights, independent of probe cadence
+FRICTION = 0.25
+MEMORY = 6
+SMOOTH = 1 - math.exp(-1 / MEMORY)
+
+
+def ranging(p):
+    return p % 2 == 0
 
 
 @dataclass
@@ -725,11 +734,16 @@ class Edge:
     rep_a: int = 0
     rep_r: int = 0
     dq: int = 0
-    requests: int = 0
     pulse: int = -1
     last_seen: int = -1
     last_probe: int = -1
     probe: int = 0
+    serial: int = 0
+    pending_echo: int = 0
+    peer_probe: int = 0
+    hold: bool = False
+    open_after_credit: bool = False
+    ranged: bool = False
     open_ci: int = 0
     open_step: int = 0
     unacked_step: int = -1
@@ -747,6 +761,17 @@ class Edge:
 
     def limit(self):
         return 5 * (self.w_bar + 3 * math.sqrt(self.w_var))
+
+    def expired(self, step, n):
+        # A piggyback may wait for both a probe interval and a sparse sweep.
+        return step - self.open_step > max(self.limit(), 2 * PROBE_GAP, 2 * n)
+
+    def due(self, step, n):
+        if self.probe and not self.pending_echo and self.unacked_step < 0 and not self.expired(step, n):
+            return False
+        # Bootstrap a matched interval as soon as the first range closes.
+        return (self.last_probe < 0 or (self.serial == 1 and not self.probe)
+                or step - self.last_probe >= max(PROBE_GAP, self.w_bar))
 
     def nu_peer(self):
         # Scale the remote cut by the fraction of a cycle covered by a flight.
@@ -793,27 +818,32 @@ class ConservationFieldV2(LedgerBase):
 
     def on_restart(self, i):
         super().on_restart(i)
-        self.advertise(i)
+        # recv is volatile even when the net balance after restart is positive.
+        for j in range(self.N):
+            if j != i:
+                self.emit(i, j, 'PL')
 
-    def emit(self, i, j, typ='ST', allow_ping=False, aq=0):
+    def emit(self, i, j, typ='ST', allow_ping=False):
         step, edge = self.local_step[i], self.edges[i][j]
         self.seq[i] += 1
         epoch = self.wal[i]['epoch']
         m = dict(t=typ, f=i, e=epoch, q=self.seq[i], s=self.sent[i][j], r=self.recv[i][j],
-                 a=self.avail(i), c=self.req_cnt[i], dq=self.req_cnt[i])
-        if aq:
-            m['aq'] = aq
+                 a=self.avail(i), c=self.req_cnt[i])
+        if edge.pending_echo:
+            m['aq'], edge.pending_echo = edge.pending_echo, 0
         if allow_ping:
             edge.last_probe = step
-            if edge.probe and step - edge.open_step > edge.limit():
+            if edge.probe and edge.expired(step, self.N):
                 edge.probe = 0
-                edge.anchored = False
             if not edge.probe:
-                # Pair the incarnation with the sequence so an old echo cannot close a new probe.
-                n = epoch + self.seq[i]
-                edge.probe = m['p'] = n * (n + 1) // 2 + epoch
+                # Cantor pairing separates incarnations. Even IDs request immediate ranging.
+                edge.serial += 1
+                n = epoch + edge.serial
+                measure = edge.serial <= 2 or edge.serial % RANGE_EVERY == 0
+                edge.probe = m['p'] = n * (n + 1) + 2 * epoch + int(not measure)
                 edge.open_ci, edge.open_step = self.req_cnt[i], step
-            for _ in range(self.N - 2):
+                edge.open_after_credit = edge.hold
+            for _ in range(self.N - 2 if self.N - 1 > FANOUT else 0):
                 k = (self.hint_cursor[i] + 1) % self.N
                 while k == i or k == j:
                     k = (k + 1) % self.N
@@ -824,25 +854,38 @@ class ConservationFieldV2(LedgerBase):
                     break
         self.sim.send(i, j, m)
 
-    def close_probe(self, i, edge, cj):
+    def close_probe(self, i, edge):
         step, ci = self.local_step[i], self.req_cnt[i]
-        flight_ci = ci - edge.open_ci
-        w_steps = max(1, step - edge.open_step)
+        if ranging(edge.probe):
+            flight_ci = ci - edge.open_ci
+            w_steps = max(1, step - edge.open_step)
+            beta = SMOOTH if edge.ranged else 1.0
+            diff = w_steps - edge.w_bar
+            edge.w_bar += beta * diff
+            edge.w_var = (1 - beta) * (edge.w_var + beta * diff * diff)
+            self.pool[i] += SMOOTH * (flight_ci - self.pool[i])
+            edge.rtt_ci += beta * (flight_ci - edge.rtt_ci)
+            edge.ranged = True
         edge.probe = 0
-        reset = (not edge.anchored or step - edge.last_echo > max(edge.limit(), 2 * PROBE_GAP, self.N)
-                 or cj < edge.anchor_cj)
-        beta = 1.0 if edge.last_echo < 0 else SMOOTH
-        diff = w_steps - edge.w_bar
-        edge.w_bar += beta * diff
-        edge.w_var = (1 - beta) * (edge.w_var + beta * diff * diff)
-        self.pool[i] += SMOOTH * (flight_ci - self.pool[i])
-        edge.rtt_ci += beta * (flight_ci - edge.rtt_ci)
-        if not reset:
+        if edge.open_after_credit:
+            edge.hold = False
+
+    def observe_cut(self, i, edge, cj, echo, pulse):
+        step, ci = self.local_step[i], self.req_cnt[i]
+        if edge.anchored and cj >= edge.anchor_cj:
             du, dv = ci - edge.anchor_ci, cj - edge.anchor_cj
-            weight = SMOOTH if edge.cycle_bar else 1.0
+            # A low-stock pulse can reveal a burst before the next matched echo.
+            if pulse and edge.cycle_bar and dv > MEMORY * max(1, edge.v_bar) and dv > 2 * du:
+                weight = dv / (dv + MEMORY * edge.v_bar)
+            elif echo:
+                weight = SMOOTH if edge.cycle_bar else 1.0
+            else:
+                return
             edge.u_bar += weight * (du - edge.u_bar)
             edge.v_bar += weight * (dv - edge.v_bar)
             edge.cycle_bar += weight * (max(1, step - edge.last_echo) - edge.cycle_bar)
+        elif not echo:
+            return
         edge.anchored = True
         edge.anchor_ci, edge.anchor_cj, edge.last_echo = ci, cj, step
 
@@ -851,15 +894,22 @@ class ConservationFieldV2(LedgerBase):
         self.credit(i, j, m['s'])
         edge, step = self.edges[i][j], self.local_step[i]
         key = (m['e'], m['q'])
-        if key > edge.key:
-            if key[0] != edge.key[0] or step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit()):
+        if advanced:
+            edge.hold, edge.open_after_credit = True, False
+        fresh = key > edge.key
+        if fresh:
+            if key[0] != edge.key[0]:
+                edge.pending_echo = edge.peer_probe = 0
+                # Pre-reboot pressure is not evidence of demand in this incarnation.
+                edge.u_bar = edge.v_bar = edge.cycle_bar = 0.0
+                edge.anchored = False
+            elif step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit()):
                 edge.anchored = False
             if m['r'] == self.sent[i][j]:
                 edge.unacked_step = -1
             elif m['r'] > edge.rep_r or edge.unacked_step < 0:
                 edge.unacked_step = step
-            edge.key, edge.rep_a, edge.rep_r, edge.dq = key, m['a'], m['r'], m['dq']
-            edge.requests = m['c']
+            edge.key, edge.rep_a, edge.rep_r, edge.dq = key, m['a'], m['r'], m['c']
             edge.last_seen = step
             if m['t'] == 'PL':
                 edge.pulse = step
@@ -867,10 +917,20 @@ class ConservationFieldV2(LedgerBase):
             k, e, q, a, vq = m['g']
             if (e, q) > self.hint_key[i][k]:
                 self.hint_key[i][k], self.hint_a[i][k], self.hint_vq[i][k] = (e, q), a, vq
-        if edge.probe and m.get('aq') == edge.probe and m['e'] == edge.key[0]:
-            self.close_probe(i, edge, m['c'])
-        if advanced or 'p' in m or m['r'] < self.sent[i][j]:
-            self.emit(i, j, allow_ping=False, aq=m.get('p', 0))
+        echo = edge.probe != 0 and m.get('aq') == edge.probe and m['e'] == edge.key[0]
+        pulse = fresh and m['t'] == 'PL'
+        if echo:
+            self.close_probe(i, edge)
+        if echo or pulse:
+            self.observe_cut(i, edge, m['c'], echo, pulse)
+        p = m.get('p', 0)
+        new_probe = m['e'] == edge.key[0] and p > edge.peer_probe
+        if new_probe:
+            edge.peer_probe = edge.pending_echo = p
+        urgent = m['r'] < self.sent[i][j] or m['t'] == 'PL'
+        replay = m['a'] < 0 and m['r'] < self.sent[i][j]
+        if replay or advanced or (new_probe and ranging(p)) or (urgent and (fresh or new_probe)):
+            self.emit(i, j, allow_ping=False)
 
     def peers(self, i):
         step = self.local_step[i]
@@ -893,39 +953,54 @@ class ConservationFieldV2(LedgerBase):
         rich = [(aj, j) for j, _, aj, _, _ in peers if aj > max(0, a)]
         if rich:
             self.last_pulse[i] = step
-            for _, j in sorted(rich, reverse=True)[:2]:
+            for _, j in sorted(rich, reverse=True)[:FANOUT]:
                 self.emit(i, j, 'PL')
 
-    def advertise(self, i):
-        step = self.local_step[i]
-        rr = (i - 1 - step % (self.N - 1)) % self.N
-        row = self.edges[i]
+    def targets(self, i):
+        step, row = self.local_step[i], self.edges[i]
+        due = [j for j, e in enumerate(row) if j != i and e.due(step, self.N)]
+        if len(due) <= FANOUT:
+            return due
+        # A bounded priority bonus cannot starve a quiet edge during a partition.
+        stale = min(due, key=lambda j: (row[j].last_probe - int(row[j].unacked_step >= 0),
+                                        row[j].last_seen, (j - i) % self.N))
+        due.remove(stale)
+        a = self.avail(i)
+        low = a <= PROBE_GAP * max(e.rtt_ci for e in row)
 
-        def priority(j):
+        def gradient(j):
             e = row[j]
-            nu = self.hint_vq[i][j] / 1000 if self.hint_key[i][j] > e.key else e.nu_peer()
-            change = max(0, e.requests - e.anchor_cj)
-            return (e.unacked_step >= 0, (step - e.last_probe) * (1 + nu + change), -e.last_seen)
+            # Prefer a direct cut unless inventory is scarce or a probe is overdue.
+            if self.hint_key[i][j] > e.key and (low or self.hint_a[i][j] <= 0
+                                               or step - e.last_probe > PROBE_GAP):
+                stock, demand = self.hint_a[i][j], self.hint_vq[i][j] / 1000
+            else:
+                stock, demand = e.rep_a + self.sent[i][j] - e.rep_r, e.nu_peer()
+            return (stock if low else demand / (1 + max(0, stock)), -e.last_probe)
 
-        stale = max((j for j in range(self.N) if j != i and j != rr), key=priority, default=rr)
-        for j in dict.fromkeys((stale, rr)):
-            edge = row[j]
-            if edge.last_probe < 0 or step - edge.last_probe >= max(PROBE_GAP, edge.w_bar):
-                self.emit(i, j, allow_ping=True)
+        return [stale, max(due, key=gradient)]
 
     def drain(self, i):
         self.local_step[i] += 1
-        self.advertise(i)
+        for j in self.targets(i):
+            self.emit(i, j, allow_ping=True)
 
     def wake(self, i):
         self.local_step[i] += 1
+        # Crashing clears all direct snapshots. Retry only missing peers while in debt.
+        if self.avail(i) < 0:
+            for j, edge in enumerate(self.edges[i]):
+                if j != i and edge.last_seen < 0:
+                    self.emit(i, j, 'PL', allow_ping=False)
         elapsed = self.local_step[i] - self.last_control[i]
         urgent = any(e.pulse >= self.last_control[i] or (e.last_seen >= 0 and e.rep_a <= 0)
                      for e in self.edges[i])
-        if (elapsed < 2 and not urgent) or self.control(i, elapsed):
-            self.advertise(i)
+        targets = self.targets(i)
+        if (elapsed < 2 and not urgent) or self.control(i, elapsed, targets):
+            for j in targets:
+                self.emit(i, j, allow_ping=True)
 
-    def control(self, i, delta_step):
+    def control(self, i, delta_step, targets):
         self.last_control[i] = self.local_step[i]
         a = self.avail(i)
         if a <= 0:
@@ -934,6 +1009,10 @@ class ConservationFieldV2(LedgerBase):
         peers = list(self.peers(i))
         if not peers:
             return True
+        # Forecast consumption since the snapshot (including its one-way flight).
+        # Never discount credits the peer has not acknowledged.
+        peers = [(j, e, infl + max(0, e.rep_a - (step - e.last_seen + e.w_bar / 2) * nu / e.w_bar)
+                  if e.rep_a > 0 else aj, infl, nu) for j, e, aj, infl, nu in peers]
         A = a + sum(p[2] for p in peers)
         nu_i = self.pool[i]
         # Less than one arrival over the estimator memory is indistinguishable from silence.
@@ -944,28 +1023,32 @@ class ConservationFieldV2(LedgerBase):
             return True
         n_rtt = sum(e.u_bar * e.w_bar / e.cycle_bar for e in cuts) / len(cuts) + sum(p[4] for p in peers)
         req = A / max(n_rtt, 1)
-        x = req / H_M
-        alpha = -math.expm1(-x) / x if x else 1.0
+        alpha = 1 / (1 + (req / H_M) ** 2)
         candidates = []
         local = sum(e.u_bar / e.cycle_bar for e in cuts) / len(cuts)
-        # Pooled flights see local demand shifts before a full sparse sweep returns.
-        local = min(local, (self.pool[i] + math.sqrt(self.pool[i])) / (sum(e.w_bar for e in cuts) / len(cuts)))
         total = local + sum(e.v_bar / e.cycle_bar for e in cuts)
         if not total:
             return True
         prior = (1 - alpha) / (len(cuts) + 1)
         wi = prior + alpha * local / total
-        barrier = (0.75 * math.sqrt(wi * (1 - wi) * min(A, n_rtt))
+        barrier = ((1 - alpha) * math.sqrt(wi * (1 - wi) * A)
+                   + alpha * A * wi * FRICTION * req / (req + FRICTION_HORIZON)
                    if all(p[2] > 0 for p in peers) else 0.0)
-        free = 1 if a == 1 else max(0, math.floor(a - A * wi - barrier + 0.5))
+        # Stock likely to sell here before a transfer arrives is not surplus.
+        one_way = round(local * sum(e.w_bar for e in cuts) / (2 * len(cuts)))
+        reserve = max(one_way, math.ceil(A * wi + barrier - 0.5))
+        free = 1 if a == 1 else max(0, a - reserve)
         if not free:
             return True
         for j, edge, aj, infl, nu_j in peers:
+            # A negative snapshot is missing historical receipts from other creditors.
+            if edge.rep_a < 0:
+                continue
             unacked = step - edge.unacked_step if edge.unacked_step >= 0 else 0
             if infl > 0 and unacked > edge.limit():
                 self.stalls += 1
                 continue
-            if not edge.cycle_bar:
+            if not edge.cycle_bar or (edge.hold and edge.rep_a != 0 and edge.pulse < step - delta_step):
                 continue
             avg = (edge.u_bar + edge.v_bar) * 0.5
             u = (1 - alpha) * avg + alpha * edge.u_bar
@@ -980,12 +1063,14 @@ class ConservationFieldV2(LedgerBase):
             q_star = (a * v - aj * u) / (u + v)
             if q_star <= 0:
                 continue
-            w_eff = max(edge.w_bar, step - edge.open_step if edge.probe else 0, unacked)
-            gamma = -math.expm1(-delta_step / (math.e * w_eff))
+            age = step - edge.open_step if edge.probe and ranging(edge.probe) else 0
+            w_eff = max(edge.w_bar, age, unacked)
+            gamma = -math.expm1(-delta_step / ((math.e ** (1 - alpha)) * w_eff))
             if a == 1:
-                if (req < H_M / 2 and aj == 0 and infl == 0 and nu_i < 0.45
-                        and nu_j > max(2 * nu_i, 0.5) and (edge.key[0], edge.dq) > edge.served
-                        and edge.dq > 0 and not any(b >= 1 and nu < nu_i for _, _, b, _, nu in peers)):
+                if (aj == 0 and infl == 0 and nu_i < 0.45
+                        and edge.v_bar > 0 and edge.v_bar > 2 * edge.u_bar
+                        and edge.dq > 0 and (edge.key[0], edge.dq) > edge.served
+                        and not any(b >= 1 and nu < nu_i for _, _, b, _, nu in peers)):
                     candidates.append((nu_j, j, 1))
             else:
                 wj = prior + alpha * (edge.v_bar / edge.cycle_bar) / total
@@ -1011,11 +1096,12 @@ class ConservationFieldV2(LedgerBase):
                 return False
             if a == 1:
                 self.coalesced += 1
-                edge.served = (edge.key[0], edge.dq)
+            edge.served = (edge.key[0], edge.dq)
             if edge.unacked_step < 0:
                 edge.unacked_step = step
             free -= amount
-            self.emit(i, j)
+            if j not in targets:
+                self.emit(i, j)
         return True
 
 
@@ -1188,6 +1274,57 @@ def test_wire():
         raise AssertionError('wire accepted invalid fields')
 
 
+def test_sparse_echo():
+    sc = dict(SCENARIOS[1], N=4, Q=40, partition=None)
+    sim = Sim(sc, V2, 0)
+    sim.replaying, sim.emissions = True, []
+    b = sim.mech
+    edge = b.edges[0][1]
+
+    def deliver():
+        i, j, packet = sim.emissions[-1]
+        b.on_msg(j, i, packet)
+
+    for _ in range(2):
+        b.emit(0, 1, allow_ping=True)
+        assert ranging(edge.probe)
+        deliver()
+        b.local_step[0] += 2
+        deliver()
+    flight = edge.w_bar, edge.w_var, edge.rtt_ci, b.pool[0]
+    b.emit(0, 1, allow_ping=True)
+    probe = edge.probe
+    before = sim.pkts, sim.wire_checked
+    deliver()
+    deliver()  # duplicate, still only one pending echo
+    assert not ranging(probe) and before == (sim.pkts, sim.wire_checked)
+    assert b.edges[1][0].pending_echo == probe
+    b.local_step[0] += PROBE_GAP
+    b.note_demand(0)
+    b.note_demand(1)
+    assert b.transfer(1, 0, 1)
+    b.emit(1, 0)
+    assert sim.emissions[-1][2]['aq'] == probe and not b.edges[1][0].pending_echo
+    deliver()
+    assert not edge.probe and edge.u_bar == edge.v_bar > 0 and edge.hold
+    assert flight == (edge.w_bar, edge.w_var, edge.rtt_ci, b.pool[0])
+    b.emit(0, 1, allow_ping=True)
+    deliver()
+    b.emit(1, 0)
+    deliver()
+    assert not edge.hold and not edge.probe
+
+    b.emit(0, 2, allow_ping=True)
+    assert sim.emissions[-1][2]['g'][:3] == [1, *edge.key]
+    direct = edge.key, edge.rep_a, edge.rep_r
+    b.emit(2, 0)
+    packet = dict(sim.emissions[-1][2], g=[1, 1, 5, 999, 1000])
+    audit_wire(packet)
+    b.on_msg(0, 2, packet)
+    assert b.hint_a[0][1] == 999 and (edge.key, edge.rep_a, edge.rep_r) == direct
+    assert not sim.nviol and not any(b.final_check().values())
+
+
 def test_crash_points():
     sc = dict(SCENARIOS[1], Q=4, partition=None, jit=0, crash=(0, 0, 0.1))
     cases = ('before WAL', 'after WAL before send', 'after send before recv', 'after recv before ack')
@@ -1253,6 +1390,54 @@ def test_reboot_snapshot():
     assert b.avail(1) == 0 and not sim.nviol and not any(b.final_check().values())
 
 
+def test_multi_creditor_replay():
+    sc = dict(SCENARIOS[1], N=3, Q=12, partition=None)
+    sim = Sim(sc, V2, 0)
+    sim.replaying, sim.emissions = True, []
+    b = sim.mech
+    for j in (0, 2):
+        assert b.transfer(j, 1, 1)
+        b.credit(1, j, 1)
+    for rid in range(6):
+        sim.arrive(rid, 1)
+    b.on_crash(1)
+    b.on_restart(1)
+    assert b.avail(1) == -2
+    # Drop both initial pulses. One creditor responds to the retry.
+    sim.emissions.clear()
+    b.wake(1)
+    pulses = {j: m for _, j, m in sim.emissions if m['t'] == 'PL'}
+    assert set(pulses) == {0, 2} and all('p' not in m for m in pulses.values())
+    b.on_msg(0, 1, pulses[0])
+    replay = sim.emissions[-1][2]
+    assert replay['t'] == 'ST' and replay['s'] == 1 and 'p' not in replay
+    b.on_msg(1, 0, replay)
+    assert b.avail(1) == -1
+    # New demand and two matched cuts must not authorize a fresh grant while negative.
+    for rid in (6, 7):
+        sim.arrive(rid, 1)
+        b.emit(0, 1, allow_ping=True)
+        b.on_msg(1, 0, sim.emissions[-1][2])
+        b.on_msg(0, 1, sim.emissions[-1][2])
+    assert b.edges[0][1].v_bar > 0 and b.edges[0][1].rep_a == -1
+    assert b.control(0, 1, []) and b.sent[0][1] == 1
+    sim.emissions.clear()
+    b.wake(1)
+    retries = [(j, m) for _, j, m in sim.emissions if m['t'] == 'PL']
+    assert [j for j, _ in retries] == [2]
+    b.on_msg(2, 1, retries[0][1])
+    b.on_msg(1, 2, sim.emissions[-1][2])
+    assert b.avail(1) == 0
+    sim.emissions.clear()
+    b.wake(1)
+    assert all(m['t'] != 'PL' for _, _, m in sim.emissions)
+    b.emit(1, 0)
+    b.on_msg(0, 1, sim.emissions[-1][2])
+    assert b.control(0, 1, []) and b.sent[0][1] > 1
+    b.on_msg(1, 0, sim.emissions[-1][2])
+    assert not sim.nviol and not any(b.final_check().values())
+
+
 def test_last_unit():
     sc = dict(SCENARIOS[1], Q=2, dur=2, partition=None, jit=0)
     sim = Sim(sc, V2, 0)
@@ -1285,6 +1470,8 @@ def test_replay():
             handlers[event](*args)
         assert ledger_snapshot(replay) == expected and not replay.nviol
         assert replay.wire_checked == source.pkts and replay.emissions == source.emissions
+        assert json.dumps(replay.emissions, separators=(',', ':')).encode() == json.dumps(
+            source.emissions, separators=(',', ':')).encode()
     return len(source.trace), len(source.transfers)
 
 
@@ -1368,16 +1555,22 @@ def main():
     start = time.monotonic()
     if not __debug__:
         raise RuntimeError('Run without -O to keep invariant checks enabled')
-    print('# Conservation Field  |  V1 vs V2  |  deterministic seeds starting at 1')
+    print('# Conservation Field  |  V1 vs V2.2 (ConservationFieldV2)  |  deterministic seeds starting at 1')
     print('V1 cadence=%g, damping=%g, deadband=%g, EWMA=%g, low=%g, pulse=%g, stale=%g (local s)' % (
           GOSSIP, GAMMA, DEADBAND, TAU, LOW_RUNWAY, PULSE_INT, STALE))
-    print('V2 local cadence=%g s, regular control=2 steps, probe gap=%d steps, 12 cycles, H_M=%d, sigma=0.75, flight factor=2.2, probe fanout<=2' % (V2_WAKE, PROBE_GAP, H_M))
+    print('V2.2 local cadence=%g s, regular control=2 steps, probe gap=%d steps, ranging=first 2 then every %d, '
+          'memory=%d cycles, H_M=%d, friction=%g over %d flights, flight factor=2.2, probe fanout<=%d, retry missing peers while negative'
+          % (V2_WAKE, PROBE_GAP, RANGE_EVERY, MEMORY, H_M, FRICTION, FRICTION_HORIZON, FANOUT))
     print('Wire includes network duplicates. Active=[0,duration), drain=%g s. Both use all client successes.' % DRAIN)
     test_wire()
     print('PASS wire negative cases 5/5')
+    test_sparse_echo()
+    print('PASS sparse echo  piggyback updates demand only, post-credit cut releases hold, hints isolated')
     print('PASS crash 4/4  ' + test_crash_points())
     test_reboot_snapshot()
     print('PASS reboot snapshot  negative balance compensated before clamp, no PL at A=0')
+    test_multi_creditor_replay()
+    print('PASS multi-creditor replay  retry missing peers, replay only below zero, resume at zero')
     test_last_unit()
     print('PASS Q=2 [1,0]  sold=2 unsold=0 DAG transfers=1')
     print('PASS causal trace replay  events=%d transfers=%d two fresh clock configurations, byte-identical ledgers and transfers' % test_replay())
@@ -1406,8 +1599,16 @@ def main():
                         bad.append('half duplex cap/stall')
                     if sc['key'] == 'S6_strand' and r['unsold']:
                         bad.append('stranded quota')
+                    if sc['key'] == 'S3' and r['crash_mode'] != 'mid-transfer(after WAL, before send)':
+                        bad.append('exporter not exercised')
+                    if sc['key'] == 'S2' and r['ok'] != r['req']:
+                        bad.append('partition reversal')
+                    if sc['key'] == 'S9_clock' and r['part_succ'] != 1:
+                        bad.append('clock drift partition')
                 if bad:
                     failures.append((sc['key'], name, seed, bad, r['viol_first']))
+        if sc['key'] == 'S9_clock' and aggregate(results[V2], 'succ') < 0.995:
+            failures.append((sc['key'], V2, 'clock drift mean success'))
         report(sc, results)
         print('[run] %s done (%.1fs)' % (sc['key'], time.monotonic() - start), file=sys.stderr)
     print('\n## S3 WAL negative controls (V2, incarnation retained)')
