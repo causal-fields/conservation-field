@@ -1,0 +1,161 @@
+# Conservation Field adversarial experiment (10 seeds per cell; "worst" = worst seed)
+
+Params: GOSSIP=50ms GAMMA=0.40 DEADBAND=0.20 TAU=0.5s LOW_RUNWAY=0.25s PULSE_INT=25ms STALE=1.0s
+
+
+## S1: 5 nodes WAN hotspot + instant reversal  (Q=9500, RTT=40ms, loss=3%, dup=0%, reorder=5%)
+
+| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 95.39% / 93.66% | 0.01% / 0.02% | 100.00% / 100.00% | 35.7 | 154.6 / 158.2 | 816.0 | 816.0 | 63 | 0 | 0.0 / 0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 51.34% / 50.20% | 48.66% / 49.80% | 53.82% / 53.20% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 95.40% / 93.67% | 1.62% / 2.16% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 890.6 | 890.6 | 83 | 8272 | 1910.1 / 2154 |
+| ConservationField | 0 | 0 | 0 | 0 | 95.40% / 93.67% | 0.51% / 1.06% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 897.8 | 897.8 | 97 | 11120 | 69.1 / 122 |
+
+Packet bytes by type (mean KB per run / max single packet B):
+  CentralLock       : HB=50.2KB/56B, HBA=54.8KB/63B, REQ=372.8KB/63B, RESP=338.2KB/59B
+  StaticEscrow      : (no packets)
+  NaiveTransfer     : ST=890.6KB/83B
+  ConservationField : PL=49.9KB/96B, ST=847.9KB/97B
+
+Scenario-specific:
+  CentralLock       : false-rej in 1s after flip mean/max=0.08%/0.22%; false-rej while remaining>10%Q mean/max=0.01%/0.02%; false-rej in last10% mean=0.02% (reqs=949); orphans max=3
+  StaticEscrow      : false-rej in 1s after flip mean/max=3.69%/4.47%; false-rej while remaining>10%Q mean/max=48.66%/49.80%
+  NaiveTransfer     : false-rej in 1s after flip mean/max=0.00%/0.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=14.44% (reqs=1111)
+  ConservationField : false-rej in 1s after flip mean/max=0.00%/0.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=4.99% (reqs=1000)
+
+## S2: 2 nodes connected -> hard partition -> heal  (Q=5000, RTT=40ms, loss=0%, dup=0%, reorder=0%)
+
+| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 61.47% / 60.66% | 38.53% / 39.34% | 48.90% / 47.26% | 18.5 | 699.9 / 706.7 | 308.9 | 308.9 | 63 | 0 | 0.0 / 0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 79.53% / 77.40% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 79.53% / 77.40% | 0.0 | 0.0 / 0.0 | 90.7 | 90.7 | 83 | 727 | 7.3 / 19 |
+| ConservationField | 0 | 0 | 0 | 0 | 94.58% / 87.56% | 5.42% / 12.44% | 75.21% / 70.84% | 0.0 | 0.0 / 0.0 | 89.6 | 89.6 | 96 | 3742 | 0.0 / 0 |
+
+Packet bytes by type (mean KB per run / max single packet B):
+  CentralLock       : HB=12.5KB/56B, HBA=9.1KB/63B, REQ=216.8KB/62B, RESP=70.5KB/58B
+  StaticEscrow      : (no packets)
+  NaiveTransfer     : ST=90.7KB/83B
+  ConservationField : PL=4.5KB/93B, ST=85.1KB/96B
+
+Scenario-specific:
+  CentralLock       : false-rej in 1s after flip mean/max=100.00%/100.00%; success during partition mean/min=2.98%/2.25%; success [flip or part start,heal) mean/min=5.92%/4.41%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=38.53%/39.34%; orphans max=3
+  StaticEscrow      : false-rej in 1s after flip mean/max=0.00%/0.00%; success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%
+  NaiveTransfer     : false-rej in 1s after flip mean/max=0.00%/0.00%; success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%
+  ConservationField : false-rej in 1s after flip mean/max=0.83%/8.30%; success during partition mean/min=86.98%/70.09%; success [flip or part start,heal) mean/min=74.27%/42.22%; success first 1s after heal mean=95.04%; false-rej while remaining>10%Q mean/max=5.42%/12.44%
+
+## S2b: 2 nodes partition, hotspot NOT flipped (control for S2)  (Q=4000, RTT=40ms, loss=0%, dup=0%, reorder=0%)
+
+| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 60.60% / 59.63% | 39.40% / 40.37% | 60.26% / 58.25% | 0.0 | 699.9 / 706.7 | 136.0 | 136.0 | 63 | 0 | 0.0 / 0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 70.37% / 68.90% | 29.63% / 31.10% | 69.95% / 68.12% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.54% / 98.47% | 0.15% / 0.54% | 98.95% / 96.75% | 0.0 | 0.0 / 0.0 | 89.7 | 89.7 | 81 | 1182 | 0.0 / 0 |
+| ConservationField | 0 | 0 | 0 | 0 | 99.52% / 98.47% | 0.08% / 0.22% | 98.94% / 96.75% | 0.0 | 0.0 / 0.0 | 85.5 | 85.5 | 95 | 1505 | 0.5 / 5 |
+
+Packet bytes by type (mean KB per run / max single packet B):
+  CentralLock       : HB=12.5KB/56B, HBA=9.1KB/63B, REQ=86.8KB/62B, RESP=27.5KB/58B
+  StaticEscrow      : (no packets)
+  NaiveTransfer     : ST=89.7KB/81B
+  ConservationField : PL=1.7KB/93B, ST=83.7KB/95B
+
+Scenario-specific:
+  CentralLock       : success during partition mean/min=0.79%/0.57%; success [flip or part start,heal) mean/min=0.79%/0.57%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=39.40%/40.37%; orphans max=3
+  StaticEscrow      : success during partition mean/min=86.45%/82.66%; success [flip or part start,heal) mean/min=86.45%/82.66%; success first 1s after heal mean=19.69%; false-rej while remaining>10%Q mean/max=29.63%/31.10%
+  NaiveTransfer     : success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=1.46% (reqs=364)
+  ConservationField : success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.77% (reqs=360)
+
+## S3: 5 nodes 15% loss/10% dup/reorder + node1 crash, WAL restart  (Q=6000, RTT=40ms, loss=15%, dup=10%, reorder=10%)
+
+| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 88.49% / 87.02% | 1.40% / 1.51% | 100.00% / 100.00% | 39.3 | 593.0 / 739.8 | 789.8 | 869.6 | 63 | 0 | 0.0 / 0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 78.32% / 77.05% | 21.68% / 22.95% | 87.59% / 86.48% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 89.42% / 87.92% | 1.31% / 2.44% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 640.1 | 703.9 | 83 | 2801 | 823.8 / 898 |
+| ConservationField | 0 | 0 | 0 | 0 | 89.42% / 87.92% | 0.60% / 1.04% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 711.2 | 782.1 | 94 | 3561 | 15.2 / 25 |
+
+Packet bytes by type (mean KB per run / max single packet B):
+  CentralLock       : HB=39.5KB/56B, HBA=40.1KB/63B, REQ=378.4KB/62B, RESP=331.8KB/58B
+  StaticEscrow      : (no packets)
+  NaiveTransfer     : ST=640.1KB/83B
+  ConservationField : PL=78.3KB/93B, ST=632.9KB/94B
+
+Scenario-specific:
+  CentralLock       : crash mode=['scheduled'] at t=5.000..5.000; recv rebuild after restart mean/max=0.0/0.0ms; orphan grants(leader committed, client told no) mean/max=62.7/72; false-rej while remaining>10%Q mean/max=1.69%/1.82%; false-rej in last10% mean=0.42% (reqs=602)
+  StaticEscrow      : crash mode=['scheduled'] at t=5.000..5.000; recv rebuild after restart mean/max=0.0/0.0ms; orphan grants(leader committed, client told no) mean/max=0.0/0; false-rej while remaining>10%Q mean/max=21.68%/22.95%
+  NaiveTransfer     : crash mode=['mid-transfer(after WAL, before send)'] at t=5.007..5.100; recv rebuild after restart mean/max=59.4/106.1ms; orphan grants(leader committed, client told no) mean/max=0.0/0; false-rej while remaining>10%Q mean/max=0.38%/0.48%; false-rej in last10% mean=9.76% (reqs=667)
+  ConservationField : crash mode=['mid-transfer(after WAL, before send)'] at t=5.060..5.173; recv rebuild after restart mean/max=67.5/102.8ms; orphan grants(leader committed, client told no) mean/max=0.0/0; false-rej while remaining>10%Q mean/max=0.38%/0.48%; false-rej in last10% mean=3.18% (reqs=620)
+
+## S4: Drain 10000 -> 0 with 12000 demand  (Q=10000, RTT=40ms, loss=3%, dup=0%, reorder=3%)
+
+| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 83.32% / 83.32% | 0.02% / 0.03% | 100.00% / 100.00% | 39.1 | 152.3 / 154.3 | 1266.3 | 1266.3 | 64 | 0 | 0.0 / 0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 83.33% / 83.33% | 9.49% / 11.69% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 83.33% / 83.33% | 0.29% / 0.40% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 839.5 | 839.5 | 83 | 2991 | 783.3 / 940 |
+| ConservationField | 0 | 0 | 0 | 0 | 83.33% / 83.33% | 0.15% / 0.24% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 1016.5 | 1016.5 | 95 | 5042 | 7.7 / 13 |
+
+Packet bytes by type (mean KB per run / max single packet B):
+  CentralLock       : HB=50.5KB/57B, HBA=55.0KB/64B, REQ=608.5KB/63B, RESP=552.3KB/59B
+  StaticEscrow      : (no packets)
+  NaiveTransfer     : ST=839.5KB/83B
+  ConservationField : PL=183.4KB/94B, ST=833.1KB/95B
+
+Scenario-specific:
+  CentralLock       : false-rej while remaining>10%Q mean/max=0.02%/0.03%; last10%: reqs=999 sold=986 false-rej mean/max=0.02%/0.10%; last5%: reqs=500 sold=487 false-rej mean/max=0.00%/0.00%; unsold at end mean/max=0.0/0; last sale t mean=16.70s; orphans max=2
+  StaticEscrow      : false-rej while remaining>10%Q mean/max=3.82%/4.91%; last10%: reqs=1781 sold=1000 false-rej mean/max=43.23%/51.41%; last5%: reqs=1218 sold=500 false-rej mean/max=58.02%/65.23%; unsold at end mean/max=0.0/0; last sale t mean=18.57s
+  NaiveTransfer     : false-rej while remaining>10%Q mean/max=0.00%/0.00%; last10%: reqs=1034 sold=1000 false-rej mean/max=3.30%/4.58%; last5%: reqs=534 sold=500 false-rej mean/max=6.38%/8.76%; unsold at end mean/max=0.0/0; last sale t mean=16.74s
+  ConservationField : false-rej while remaining>10%Q mean/max=0.00%/0.00%; last10%: reqs=1018 sold=1000 false-rej mean/max=1.75%/2.82%; last5%: reqs=518 sold=500 false-rej mean/max=3.43%/5.48%; unsold at end mean/max=0.0/0; last sale t mean=16.71s
+
+## S5: RTT 20ms -> 200ms spike (t in [5,12))  (Q=8000, RTT=20ms, loss=1%, dup=0%, reorder=0%)
+
+| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 99.99% / 99.99% | 0.01% / 0.01% | 89.47% / 88.10% | 19.0 | 229.7 / 230.9 | 990.0 | 990.0 | 63 | 0 | 0.0 / 0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 74.43% / 73.13% | 25.57% / 26.87% | 66.59% / 65.60% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 89.47% / 88.10% | 0.0 | 0.0 / 0.0 | 837.2 | 837.2 | 83 | 5020 | 2022.2 / 2180 |
+| ConservationField | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 89.47% / 88.10% | 0.0 | 0.0 / 0.0 | 760.0 | 760.0 | 95 | 4350 | 17.5 / 32 |
+
+Packet bytes by type (mean KB per run / max single packet B):
+  CentralLock       : HB=45.8KB/56B, HBA=51.0KB/63B, REQ=463.7KB/62B, RESP=429.5KB/58B
+  StaticEscrow      : (no packets)
+  NaiveTransfer     : ST=837.2KB/83B
+  ConservationField : ST=760.0KB/95B
+
+Scenario-specific:
+  CentralLock       : false-rej while remaining>10%Q mean/max=0.01%/0.01%; false-rej in last10% mean=0.00% (reqs=10); orphans max=1
+  StaticEscrow      : false-rej while remaining>10%Q mean/max=25.57%/26.87%
+  NaiveTransfer     : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.00% (reqs=12)
+  ConservationField : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.00% (reqs=12)
+
+## S5b: Same RTT spike, tight supply (Q=7300 vs ~7200 demand)  (Q=7300, RTT=20ms, loss=1%, dup=0%, reorder=0%)
+
+| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 99.99% / 99.99% | 0.01% / 0.01% | 98.05% / 96.55% | 19.0 | 229.7 / 230.9 | 990.0 | 990.0 | 63 | 0 | 0.0 / 0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 70.52% / 69.29% | 29.48% / 30.71% | 69.14% / 68.05% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.99% / 99.89% | 0.01% / 0.11% | 98.04% / 96.55% | 0.0 | 0.0 / 0.0 | 834.5 | 834.5 | 83 | 5020 | 2022.3 / 2180 |
+| ConservationField | 0 | 0 | 0 | 0 | 100.00% / 99.97% | 0.00% / 0.03% | 98.04% / 96.55% | 0.0 | 0.0 / 0.0 | 762.1 | 762.1 | 95 | 3920 | 19.7 / 38 |
+
+Packet bytes by type (mean KB per run / max single packet B):
+  CentralLock       : HB=45.8KB/56B, HBA=51.0KB/63B, REQ=463.7KB/62B, RESP=429.5KB/58B
+  StaticEscrow      : (no packets)
+  NaiveTransfer     : ST=834.5KB/83B
+  ConservationField : PL=3.0KB/93B, ST=759.1KB/95B
+
+Scenario-specific:
+  CentralLock       : false-rej while remaining>10%Q mean/max=0.01%/0.02%; false-rej in last10% mean=0.00% (reqs=584); orphans max=1
+  StaticEscrow      : false-rej while remaining>10%Q mean/max=29.48%/30.71%
+  NaiveTransfer     : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.11% (reqs=587)
+  ConservationField : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.03% (reqs=587)
+
+## S3-noWAL negative control (ConservationField, consumed/sent NOT persisted)
+
+auditor caught violation in 10/10 seeds; violations mean=10591; oversell events mean/max=678.8/781; heal diff mean/max=782.8/810; ledger-vs-oracle mean=-782.8
+first violation sample: ['t=5.121 conservation diff 781', 't=5.121 ledger consumed 1538 != oracle sold 2319']
+
+## Hard assertions
+ALL PASSED: every main run had 0 oversell, 0 audit violations, heal diff == 0, in-flight == 0, ledger == oracle; noWAL control detected in all seeds.
+
+elapsed 24.5s
