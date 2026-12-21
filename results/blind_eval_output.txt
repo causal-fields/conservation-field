@@ -1,5 +1,5 @@
-# Conservation Field  |  Strictly Blind OOD Held-Out Evaluation  |  Seeds 101..110
-Frozen experiment.py SHA-256 (pre-run): d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11
+# Conservation Field  |  V2.2 OOD Regression  |  Seeds 101..110
+experiment.py SHA-256 (pre-run): d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11
 Mechanisms tested unmodified: CentralLock, StaticEscrow, NaiveTransfer, ConservationFieldV1, ConservationFieldV2
 
 ## H1_multi_hop  7-node 3x random distant hotspot hops + bursty traffic + asymmetric WAN (Q=92% demand)  (N=7 Q=3864 dur=12s loss=4% dup=2% reorder=6% seeds=101..110)
@@ -114,8 +114,8 @@ OOD Diagnostics (seeds 101..110):
   ConservationFieldV1  FR >10%=7.10%/9.93%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=2675.4, dropped_pkts=10.3 infl@stop=0.0 reboot_bal_min=-362 infl@freeze(pre-drain)=0 rebuild_ms=38.4/153.8 spurious_xfers_after_stop=9.4(151.5 u)
   ConservationFieldV2  FR >10%=0.06%/0.60%, FR last5%=n/a/n/a, p50/p99=0.0/0.0/0.0 ms, pkts=1056.3, dropped_pkts=41.1 infl@stop=14.6 reboot_bal_min=-362 infl@freeze(pre-drain)=0 rebuild_ms=65.7/105.9 spurious_xfers_after_stop=2.0(2.4 u)
 
-## Consolidated V1 vs Frozen V2.1 OOD Comparison (Seeds 101..110 Means)
-| Scenario | V1 -> V2.1 Success | V1 -> V2.1 False Reject | V1 -> V2.1 Last-5% FR | V1 -> V2.1 Unsold | V1 -> V2.1 Active KiB | V1 -> V2.1 Ping-Pong | V1 -> V2.1 Xfers |
+## Consolidated V1 vs V2.2 OOD Comparison (Seeds 101..110 Means)
+| Scenario | V1 -> V2.2 Success | V1 -> V2.2 False Reject | V1 -> V2.2 Last-5% FR | V1 -> V2.2 Unsold | V1 -> V2.2 Active KiB | V1 -> V2.2 Ping-Pong | V1 -> V2.2 Xfers |
 |---|---|---|---|---|---|---|---|
 | H1_multi_hop | 92.00% -> 92.00% | 2.14% -> 3.75% | 18.87% -> 30.75% | 0.0 -> 0.0 | 1043.8 -> 642.2 | 385.3 -> 93.5 | 964.2 -> 937.9 |
 | H2_chaos_storm | 85.89% -> 85.89% | 9.59% -> 4.76% | 27.64% -> 20.53% | 0.0 -> 0.0 | 3115.4 -> 954.0 | 432.9 -> 26.4 | 1079.8 -> 1108.8 |
@@ -125,9 +125,9 @@ OOD Diagnostics (seeds 101..110):
 | H6a_clock_rate_flip | 89.25% -> 100.00% | 10.75% -> 0.00% | n/a -> 0.00% | 530.4 -> 111.7 | 129.3 -> 21.7 | 0.0 -> 1.2 | 39.7 -> 13.7 |
 | H6b_silent_last_drop | 92.90% -> 99.94% | 7.10% -> 0.06% | n/a -> n/a | 247.9 -> 198.2 | 189.1 -> 87.6 | 12.8 -> 0.0 | 63.4 -> 176.6 |
 
-## Hard Auditor & Frozen-Code Verification
-Frozen experiment.py SHA-256 (post-run): d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11 (unchanged=True)
-Total blind OOD runs: 350 (7 scenarios x 5 mechanisms x 10 fresh seeds)
-Zero-time wire audited V2.1 packets at emission: 329503 (100% pure integer / zero-time)
-Elapsed runtime: 41.79s
+## Hard Auditor & Source Verification
+experiment.py SHA-256 (post-run): d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11 (unchanged=True)
+Total OOD runs: 350 (7 scenarios x 5 mechanisms x 10 fresh seeds)
+Zero-time wire audited V2.2 packets at emission: 329503 (100% pure integer / zero-time)
+Elapsed runtime: 39.05s
 ALL HARD INVARIANTS PASSED: 0 oversells, 0 leaks, 0 audit violations, 0 residual in-flight, 0 ledger drift, 0 pending requests.

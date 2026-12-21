@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Strictly blind, out-of-distribution (OOD) held-out evaluation suite for frozen
-ConservationFieldV2 (V2.1) imported directly from experiment.py without modification.
+Out-of-distribution (OOD) regression suite for ConservationFieldV2 (V2.2)
+imported directly from experiment.py without modification.
 
-Run with:  python3 -I blind_eval.py
+Run with:  python3 -I blind_eval.py [--freeze-sha256 HEX]
 
 Fresh seeds: 101..110 (disjoint from experiment.py's seeds 1..10).
 Scenarios:
@@ -15,15 +15,37 @@ Scenarios:
   H6a Mid-Run Dynamic Clock-Rate Flip (2 nodes, equal [0.5, 0.5] load, 2.5x <-> 0.4x swap at t=10s)
   H6b Silent Last-Packet Loss Recovery + Receiver Reboot (3 nodes, skewed clocks, zero global clock)
 """
+import argparse
 import hashlib
 import heapq
 import math
-import os
+from pathlib import Path
 import random
+import re
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+EXPERIMENT_PATH = Path(__file__).resolve().with_name('experiment.py')
+
+
+def verify_experiment(expected):
+    digest = hashlib.sha256(EXPERIMENT_PATH.read_bytes()).hexdigest()
+    if expected is not None and digest != expected:
+        raise SystemExit('experiment.py SHA-256 mismatch: expected %s, got %s' % (expected, digest))
+    return digest
+
+
+# Check the requested source before importing any of its code.
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--freeze-sha256', metavar='HEX', type=str.lower,
+                        help='require this experiment.py SHA-256 before and after evaluation')
+    expected = parser.parse_args().freeze_sha256
+    if expected is not None and not re.fullmatch('[0-9a-f]{64}', expected):
+        parser.error('--freeze-sha256 requires exactly 64 hexadecimal digits')
+    sha_before = verify_experiment(expected)
+
+sys.path.insert(0, str(EXPERIMENT_PATH.parent))
 import experiment as exp
 from experiment import (
     CRASH_FALLBACK,
@@ -48,18 +70,7 @@ from experiment import (
     summary,
 )
 
-EXPECTED_EXP_SHA256 = '55a5a9972f9496185bd21dd89b3ae16bfccaea794f02c0e28615aec1d8e17589'
 BLIND_SEEDS = tuple(range(101, 111))
-
-
-def verify_experiment_frozen():
-    exp_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'experiment.py')
-    digest = hashlib.sha256(open(exp_path, 'rb').read()).hexdigest()
-    if digest != EXPECTED_EXP_SHA256:
-        raise AssertionError(
-            'experiment.py SHA-256 mismatch! expected %s, got %s' % (EXPECTED_EXP_SHA256, digest)
-        )
-    return digest
 
 
 class BlindSim(Sim):
@@ -836,16 +847,15 @@ def report_ood(sc, results):
         print('  %s  %s' % (name, ', '.join(parts)))
 
 
-def main():
+def main(sha_before):
     start = time.monotonic()
     if not __debug__:
         raise RuntimeError('Run without -O to keep invariant checks enabled')
-    sha_before = verify_experiment_frozen()
 
-    print('# Conservation Field  |  Strictly Blind OOD Held-Out Evaluation  |  Seeds %d..%d' % (
+    print('# Conservation Field  |  V2.2 OOD Regression  |  Seeds %d..%d' % (
         BLIND_SEEDS[0], BLIND_SEEDS[-1]
     ))
-    print('Frozen experiment.py SHA-256 (pre-run): %s' % sha_before)
+    print('experiment.py SHA-256 (pre-run): %s' % sha_before)
     print('Mechanisms tested unmodified: %s' % ', '.join(MECH_ORDER))
 
     failures = []
@@ -895,13 +905,13 @@ def main():
         report_ood(sc, results)
         print('[blind_eval] %s done (%.1fs)' % (key, time.monotonic() - start), file=sys.stderr)
 
-    sha_after = verify_experiment_frozen()
+    sha_after = verify_experiment(sha_before)
     elapsed = time.monotonic() - start
 
-    print('\n## Consolidated V1 vs Frozen V2.1 OOD Comparison (Seeds 101..110 Means)')
+    print('\n## Consolidated V1 vs V2.2 OOD Comparison (Seeds 101..110 Means)')
     print(
-        '| Scenario | V1 -> V2.1 Success | V1 -> V2.1 False Reject | V1 -> V2.1 Last-5% FR | '
-        'V1 -> V2.1 Unsold | V1 -> V2.1 Active KiB | V1 -> V2.1 Ping-Pong | V1 -> V2.1 Xfers |'
+        '| Scenario | V1 -> V2.2 Success | V1 -> V2.2 False Reject | V1 -> V2.2 Last-5% FR | '
+        'V1 -> V2.2 Unsold | V1 -> V2.2 Active KiB | V1 -> V2.2 Ping-Pong | V1 -> V2.2 Xfers |'
     )
     print('|' + '---|' * 8)
     for sc in OOD_SCENARIOS:
@@ -929,12 +939,12 @@ def main():
             )
         )
 
-    print('\n## Hard Auditor & Frozen-Code Verification')
-    print('Frozen experiment.py SHA-256 (post-run): %s (unchanged=%s)' % (sha_after, sha_before == sha_after))
-    print('Total blind OOD runs: %d (7 scenarios x %d mechanisms x %d fresh seeds)' % (
+    print('\n## Hard Auditor & Source Verification')
+    print('experiment.py SHA-256 (post-run): %s (unchanged=%s)' % (sha_after, sha_before == sha_after))
+    print('Total OOD runs: %d (7 scenarios x %d mechanisms x %d fresh seeds)' % (
         total_runs, len(MECH_ORDER), len(BLIND_SEEDS)
     ))
-    print('Zero-time wire audited V2.1 packets at emission: %d (100%% pure integer / zero-time)' % v2_wire_checked)
+    print('Zero-time wire audited V2.2 packets at emission: %d (100%% pure integer / zero-time)' % v2_wire_checked)
     print('Elapsed runtime: %.2fs' % elapsed)
     if failures:
         print('HARD AUDITOR FAILED:', failures)
@@ -943,4 +953,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(sha_before)

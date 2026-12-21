@@ -1,0 +1,242 @@
+=========================================================================
+Zero-Global-Time Conservation Field — Formal TLA+ / TLC & BFS Verification
+=========================================================================
+Java Runtime : openjdk version "17.0.19" 2026-04-21
+TLC JAR SHA256: b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+
+-------------------------------------------------------------------------
+[TLC 1/4] ConservationField.cfg (Positive Exhaustive Proof)
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 123 and seed 7264820606399185249 with 12 workers on 12 cores with 7282MB heap and 64MB offheap memory [pid: 72548] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.19 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/ConservationField.tla
+Parsing file <TMPDIR>/tlc-8321078220391392897/Integers.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file <TMPDIR>/tlc-8321078220391392897/FiniteSets.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file <TMPDIR>/tlc-8321078220391392897/Naturals.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <TMPDIR>/tlc-8321078220391392897/Sequences.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationField
+Linting of module ConservationField
+Starting... (2026-12-21 17:27:01)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 17:27:01.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.4E-10
+  based on the actual fingerprints:  val = 9.8E-12
+163405 states generated, 17608 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 16.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 4).
+Finished in 01s at (2026-12-21 17:27:02)
+TLC Exit Code: 0
+
+-------------------------------------------------------------------------
+[TLC 2/4] ConservationFieldWriteOff.cfg (Fenced + Unfenced Write-Off Proof)
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 82 and seed -8969071660707727250 with 12 workers on 12 cores with 7282MB heap and 64MB offheap memory [pid: 72552] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.19 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/ConservationFieldWriteOff.tla
+Parsing file <TMPDIR>/tlc-3720352836575054713/Integers.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file <TMPDIR>/tlc-3720352836575054713/FiniteSets.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file <TMPDIR>/tlc-3720352836575054713/Naturals.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <TMPDIR>/tlc-3720352836575054713/Sequences.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationFieldWriteOff
+Linting of module ConservationFieldWriteOff
+Starting... (2026-12-21 17:27:02)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 17:27:02.
+Progress(10) at 2026-12-21 17:27:05: 390,772 states generated (390,772 s/min), 82,941 distinct states found (82,941 ds/min), 46,937 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 7.8E-8
+  based on the actual fingerprints:  val = 2.1E-8
+3768538 states generated, 428342 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 17.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 15 and the 95th percentile is 3).
+Finished in 15s at (2026-12-21 17:27:17)
+TLC Exit Code: 0
+
+-------------------------------------------------------------------------
+[TLC 3/4] ConservationField_NoWAL_Consumed.cfg (Negative Control: No WAL for consumed)
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 98 and seed -8451106050016411006 with 1 worker on 12 cores with 7282MB heap and 64MB offheap memory [pid: 72632] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.19 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/ConservationField.tla
+Parsing file <TMPDIR>/tlc-17154293155601468285/Integers.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file <TMPDIR>/tlc-17154293155601468285/FiniteSets.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file <TMPDIR>/tlc-17154293155601468285/Naturals.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <TMPDIR>/tlc-17154293155601468285/Sequences.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationField
+Linting of module ConservationField
+Starting... (2026-12-21 17:27:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 17:27:18.
+Error: Invariant NoOversell is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ wal_consumed_hist = <<0, 0, 0>>
+/\ consumed = <<0, 0, 0>>
+/\ net = {}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<0, 0, 0>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+
+State 2: <Consume(1) line 103, col 5 to line 108, col 61 of module ConservationField>
+/\ wal_consumed_hist = <<1, 0, 0>>
+/\ consumed = <<1, 0, 0>>
+/\ net = {}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<1, 0, 0>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+
+State 3: <Consume(2) line 103, col 5 to line 108, col 61 of module ConservationField>
+/\ wal_consumed_hist = <<1, 1, 0>>
+/\ consumed = <<1, 1, 0>>
+/\ net = {}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<1, 1, 0>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+
+State 4: <Consume(3) line 103, col 5 to line 108, col 61 of module ConservationField>
+/\ wal_consumed_hist = <<1, 1, 1>>
+/\ consumed = <<1, 1, 1>>
+/\ net = {}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<1, 1, 1>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+
+State 5: <CrashReboot(1) line 146, col 5 to line 153, col 79 of module ConservationField>
+/\ wal_consumed_hist = <<1, 1, 1>>
+/\ consumed = <<0, 1, 1>>
+/\ net = {}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<1, 1, 1>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+
+State 6: <Consume(1) line 103, col 5 to line 108, col 61 of module ConservationField>
+/\ wal_consumed_hist = <<1, 1, 1>>
+/\ consumed = <<1, 1, 1>>
+/\ net = {}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<2, 1, 1>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+
+1997 states generated, 590 distinct states found, 398 states left on queue.
+The depth of the complete state graph search is 6.
+Finished in 00s at (2026-12-21 17:27:18)
+TLC Exit Code: 12 (expected non-zero invariant violation)
+
+-------------------------------------------------------------------------
+[TLC 4/4] ConservationField_NoWAL_Sent.cfg (Negative Control: No WAL for sent)
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 30 and seed -3440204164109153010 with 1 worker on 12 cores with 7282MB heap and 64MB offheap memory [pid: 72645] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.19 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/ConservationField.tla
+Parsing file <TMPDIR>/tlc-17455642163908791430/Integers.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file <TMPDIR>/tlc-17455642163908791430/FiniteSets.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file <TMPDIR>/tlc-17455642163908791430/Naturals.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <TMPDIR>/tlc-17455642163908791430/Sequences.tla (jar:file:/private/tmp/tlaplus-tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationField
+Linting of module ConservationField
+Starting... (2026-12-21 17:27:18)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 17:27:18.
+Error: Invariant CausalRecvBound is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ wal_consumed_hist = <<0, 0, 0>>
+/\ consumed = <<0, 0, 0>>
+/\ net = {}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<0, 0, 0>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+
+State 2: <Transfer(2,1) line 112, col 5 to line 119, col 75 of module ConservationField>
+/\ wal_consumed_hist = <<0, 0, 0>>
+/\ consumed = <<0, 0, 0>>
+/\ net = {[src |-> 2, dst |-> 1, s |-> 1]}
+/\ max_recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<1, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<0, 0, 0>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<1, 0, 0>>, <<0, 0, 0>>>>
+
+State 3: <Next line 158, col 8 to line 158, col 36 of module ConservationField>
+/\ wal_consumed_hist = <<0, 0, 0>>
+/\ consumed = <<0, 0, 0>>
+/\ net = {[src |-> 2, dst |-> 1, s |-> 1]}
+/\ max_recv = <<<<0, 1, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<1, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 1, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<0, 0, 0>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<1, 0, 0>>, <<0, 0, 0>>>>
+
+State 4: <CrashReboot(2) line 146, col 5 to line 153, col 79 of module ConservationField>
+/\ wal_consumed_hist = <<0, 0, 0>>
+/\ consumed = <<0, 0, 0>>
+/\ net = {[src |-> 2, dst |-> 1, s |-> 1]}
+/\ max_recv = <<<<0, 1, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ sent = <<<<0, 0, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ recv = <<<<0, 1, 0>>, <<0, 0, 0>>, <<0, 0, 0>>>>
+/\ dispensed = <<0, 0, 0>>
+/\ wal_sent_hist = <<<<0, 0, 0>>, <<1, 0, 0>>, <<0, 0, 0>>>>
+
+297 states generated, 141 distinct states found, 110 states left on queue.
+The depth of the complete state graph search is 4.
+Finished in 00s at (2026-12-21 17:27:18)
+TLC Exit Code: 12 (expected non-zero invariant violation)
+
+-------------------------------------------------------------------------
+[Python Cross-Check] python3 -I formal/verify_bfs.py
+-------------------------------------------------------------------------
+=========================================================================
+Standalone Zero-Dependency Exhaustive BFS Checker (Python stdlib only)
+=========================================================================
+[1] ConservationField.cfg: PASS (0 violations) | distinct=17608 generated=163405 depth=16 min_avail=-2 elapsed=0.33s
+[2] ConservationFieldWriteOff.cfg: PASS (0 violations) | distinct=428342 generated=3768538 depth=17 fenced_reissue_states=270822 zombie_overlap_states=17718 elapsed=11.34s
+[3] ConservationField_NoWAL_Consumed.cfg: CAUGHT EXPECTED VIOLATION | cfg_violated=['NoOversell'] violated_along_trace=['ExactMassConservation', 'MonotoneWAL', 'NoOversell'] distinct=590 generated=1997 trace_states=6 elapsed=0.005s
+    State 1 <Init>: consumed=[0, 0, 0] dispensed=[0, 0, 0] wal_consumed_hist=[0, 0, 0] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] net={}
+    State 2 <Consume(1)>: consumed=[1, 0, 0] dispensed=[1, 0, 0] wal_consumed_hist=[1, 0, 0] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] net={}
+    State 3 <Consume(2)>: consumed=[1, 1, 0] dispensed=[1, 1, 0] wal_consumed_hist=[1, 1, 0] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] net={}
+    State 4 <Consume(3)>: consumed=[1, 1, 1] dispensed=[1, 1, 1] wal_consumed_hist=[1, 1, 1] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] net={}
+    State 5 <CrashReboot(1)>: consumed=[0, 1, 1] dispensed=[1, 1, 1] wal_consumed_hist=[1, 1, 1] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] net={}
+    State 6 <Consume(1)>: consumed=[1, 1, 1] dispensed=[2, 1, 1] wal_consumed_hist=[1, 1, 1] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] net={}
+[4] ConservationField_NoWAL_Sent.cfg: CAUGHT EXPECTED VIOLATION | cfg_violated=['CausalRecvBound'] violated_along_trace=['CausalRecvBound', 'MonotoneWAL'] distinct=140 generated=296 trace_states=4 elapsed=0.001s
+    State 1 <Init>: consumed=[0, 0, 0] dispensed=[0, 0, 0] wal_consumed_hist=[0, 0, 0] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] net={}
+    State 2 <Transfer(1, 2)>: consumed=[0, 0, 0] dispensed=[0, 0, 0] wal_consumed_hist=[0, 0, 0] sent=[[0, 1, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 1, 0], [0, 0, 0], [0, 0, 0]] net={[src |-> 1, dst |-> 2, s |-> 1]}
+    State 3 <Deliver([src |-> 1, dst |-> 2, s |-> 1])>: consumed=[0, 0, 0] dispensed=[0, 0, 0] wal_consumed_hist=[0, 0, 0] sent=[[0, 1, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [1, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 1, 0], [0, 0, 0], [0, 0, 0]] net={[src |-> 1, dst |-> 2, s |-> 1]}
+    State 4 <CrashReboot(1)>: consumed=[0, 0, 0] dispensed=[0, 0, 0] wal_consumed_hist=[0, 0, 0] sent=[[0, 0, 0], [0, 0, 0], [0, 0, 0]] recv=[[0, 0, 0], [1, 0, 0], [0, 0, 0]] wal_sent_hist=[[0, 1, 0], [0, 0, 0], [0, 0, 0]] net={[src |-> 1, dst |-> 2, s |-> 1]}
+-------------------------------------------------------------------------
+ALL 4 CONFIGS VERIFIED SUCCESSFULLY in 11.76s (2 exhaustive positive proofs + 2 WAL negative-control counterexamples).
+Python BFS Exit Code: 0
