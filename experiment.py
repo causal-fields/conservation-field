@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 Discrete-event adversarial comparison:
-  CentralLock / StaticEscrow / NaiveTransfer / ConservationField
+  CentralLock / StaticEscrow / NaiveTransfer / ConservationFieldV1 / ConservationFieldV2
 
-Pure standard library. Run with:  python3 -I /tmp/conservation_field_exp/experiment.py
+Pure standard library. Run with:  python3 -I experiment.py
 
 Honesty notes (model assumptions, all of them favour the CentralLock baseline):
   * CentralLock leader commit is modelled as "1 RTT to leader + oracle quorum check"; the
@@ -23,6 +23,7 @@ import json
 import math
 import random
 import sys
+from dataclasses import dataclass
 import time
 from collections import defaultdict
 
@@ -41,6 +42,17 @@ DRAIN = 3.0          # after demand ends: freeze new transfers, keep gossiping, 
 CRASH_FALLBACK = 2.0
 
 
+WIRE_KEYS = frozenset('t f e q s r a c p aq g dq'.split())
+
+
+def audit_wire(m):
+    if (not WIRE_KEYS.issuperset(m) or type(m['t']) is not str or m['t'] not in ('ST', 'PL')
+            or any(type(v) is not int for k, v in m.items() if k not in ('t', 'g'))
+            or ('g' in m and (type(m['g']) is not list or len(m['g']) != 5
+                              or any(type(v) is not int for v in m['g'])))):
+        raise AssertionError('invalid V2 payload: %r' % m)
+
+
 def psize(m):
     return HDR + len(json.dumps(m, separators=(',', ':')))
 
@@ -57,6 +69,18 @@ class Sim:
     def __init__(self, sc, mech_name, seed, nowal=False):
         self.sc, self.N, self.Q, self.seed, self.nowal = sc, sc['N'], sc['Q'], seed, nowal
         self.now = 0.0
+        clocks = sc.get('clocks', [(0.0, 1.0)] * self.N)
+        self.clock_offset, self.clock_rate = zip(*clocks)
+        self.v2 = mech_name == 'ConservationFieldV2'
+        self.trace = None
+        self.emissions = None
+        self.replaying = False
+        self.rate_sample = None
+        self.blocked_start = self.blocked_end = 0
+        self.transfers = []
+        self.wire_checked = self.drain_bytes = self.peak_blocked = 0
+        self.crash_consumed = self.crash_balance = None
+        self.regressions = set()
         self.q = []
         self.seq = 0
         self.rng = random.Random(seed * 7919 + 17)
@@ -87,6 +111,25 @@ class Sim:
         self.crashed_at = self.restart_at = self.recovered_at = None
         self.mech = MECHS[mech_name](self)
 
+    def proper(self, i):
+        return self.clock_offset[i] + self.clock_rate[i] * self.now
+
+    def schedule(self, i, delay, fn):
+        self.at(self.now + delay / self.clock_rate[i], fn, i)
+
+    def record(self, event, *args):
+        if self.trace is not None:
+            self.trace.append((event, args))
+
+    def wake(self, i):
+        if not self.down[i]:
+            self.record('wake' if not self.frozen else 'drain', i)
+            if self.frozen:
+                self.mech.drain(i)
+            else:
+                self.mech.wake(i)
+        self.schedule(i, V2_WAKE, self.wake)
+
     def at(self, t, fn, *a):
         self.seq += 1
         heapq.heappush(self.q, (t, self.seq, fn, a))
@@ -98,10 +141,19 @@ class Sim:
     def send(self, src, dst, msg):
         if self.down[src]:
             return
+        if self.v2:
+            audit_wire(msg)
+            self.wire_checked += 1
+            if self.emissions is not None:
+                self.emissions.append((src, dst, msg))
+        if self.replaying:
+            return
         sz = psize(msg)
         t = msg['t']
         self.bytes += sz
         self.wire_bytes += sz
+        if self.now >= self.sc['dur']:
+            self.drain_bytes += sz
         self.pkts += 1
         if sz > self.maxpkt:
             self.maxpkt = sz
@@ -115,6 +167,8 @@ class Sim:
         if sc['dup'] and rng.random() < sc['dup']:
             copies = 2
             self.wire_bytes += sz
+            if self.now >= sc['dur']:
+                self.drain_bytes += sz
         lm = sc['latmult'](self.now)
         for _ in range(copies):
             if rng.random() < sc['loss']:
@@ -127,6 +181,14 @@ class Sim:
     def _deliver(self, src, dst, msg):
         if self.down[dst] or self.blocked(src, dst, self.now):
             return
+        incoming = (self.crash_armed == dst and self.sc.get('importer')
+                    and msg['s'] > self.mech.recv[dst][src])
+        if incoming and self.mech.consumed[dst] > 1.8 * self.mech.init[dst]:
+            self.mech.credit(dst, src, msg['s'])
+            self.crash_mode = 'importer after recv before ack'
+            self.crash(dst)
+            return
+        self.record('on_msg', dst, src, msg)
         self.mech.on_msg(dst, src, msg)
 
     def remaining(self):
@@ -145,7 +207,19 @@ class Sim:
             self.over += 1
             self.violate('OVERSELL sold=%d > Q=%d' % (self.sold, self.Q))
 
+    def note_transfer(self, i, j, amt):
+        self.transfers.append((i, j, amt))
+        if self.blocked(i, j, self.now):
+            self.peak_blocked = max(self.peak_blocked, self.mech.sent[i][j] - self.mech.recv[j][i])
+        self.xfers += 1
+        self.xfer_units += amt
+        lt = self.last_x.get((j, i))
+        if lt is not None and self.now - lt < PP_WIN:
+            self.pingpong += 1
+        self.last_x[(i, j)] = self.now
+
     def arrive(self, rid, node):
+        self.record('arrive', rid, node)
         self.pending_arr[rid] = (self.now, node, self.remaining())
         if self.down[node]:
             self.decide(rid, False)
@@ -177,7 +251,11 @@ class Sim:
         self.crash_armed = None
         self.down[node] = True
         self.crashed_at = self.now
+        if isinstance(self.mech, LedgerBase):
+            self.crash_consumed = self.mech.consumed[node]
         self.mech.on_crash(node)
+        if isinstance(self.mech, LedgerBase):
+            self.crash_balance = self.mech.avail(node)
         self.at(self.now + self.sc['crash'][2], self.restart, node)
 
     def restart(self, node):
@@ -188,22 +266,42 @@ class Sim:
     def freeze(self):
         self.frozen = True
 
+    def observe_recovery(self, i):
+        if (self.restart_at is not None and self.recovered_at is None and i == self.crash_node
+                and self.mech.caught_up(i)):
+            self.recovered_at = self.now
+
+    def observe_link(self, start):
+        if isinstance(self.mech, LedgerBase):
+            mass = self.mech.sent[0][1] - self.mech.recv[1][0]
+            if start:
+                self.blocked_start = mass
+                self.peak_blocked = max(self.peak_blocked, mass)
+            else:
+                self.blocked_end = mass
+        if start and isinstance(self.mech, ConservationFieldV1):
+            self.rate_sample = [self.mech.rate(i) for i in range(self.N)]
+
     def run(self, reqs):
         for rid, (t, node) in enumerate(reqs):
             self.at(t, self.arrive, rid, node)
         self.mech.start()
         if self.sc.get('crash'):
             self.at(self.sc['crash'][1], self.arm_crash)
+        if self.sc.get('part_win'):
+            lo, hi = self.sc['part_win']
+            self.at(lo, self.observe_link, True)
+            self.at(hi, self.observe_link, False)
         self.at(self.sc['dur'], self.freeze)
-        t_end = self.sc['dur'] + DRAIN
-        while self.q:
+        self.advance(self.sc['dur'] + DRAIN)
+        self.final = self.mech.final_check()
+
+    def advance(self, t_end):
+        while self.q and self.q[0][0] <= t_end:
             t, _, fn, a = heapq.heappop(self.q)
-            if t > t_end:
-                break
             self.now = t
             fn(*a)
         self.now = t_end
-        self.final = self.mech.final_check()
 
 
 # ----------------------------------------------------------------------------- CentralLock
@@ -328,6 +426,10 @@ class LedgerBase:
         self.consumed = [0] * N
         self.sent = [[0] * N for _ in range(N)]
         self.recv = [[0] * N for _ in range(N)]
+        # Independent observers survive volatile state loss and deliberate WAL corruption.
+        self.max_recv = [[0] * N for _ in range(N)]
+        self.wal_consumed_hist = [0] * N
+        self.wal_sent_hist = [[0] * N for _ in range(N)]
         self.wal = [{'consumed': 0, 'sent': [0] * N, 'epoch': 0} for _ in range(N)]
 
     def start(self):
@@ -346,14 +448,21 @@ class LedgerBase:
         self.note_demand(i)
         s = self.sim
         if self.avail(i) >= 1:
-            self.wal[i]['consumed'] = self.consumed[i] + 1     # write-ahead, then apply
-            self.consumed[i] += 1
-            s.commit(i)
-            self.check()
+            self.consume(i)
             s.decide(rid, True)
         else:
             s.decide(rid, False)
         self.after_request(i)
+
+    def consume(self, i):
+        if self.avail(i) < 1:
+            raise AssertionError('consume without local credit')
+        value = self.consumed[i] + 1
+        self.wal[i]['consumed'] = value
+        self.wal_consumed_hist[i] = max(self.wal_consumed_hist[i], value)
+        self.consumed[i] = value
+        self.sim.commit(i)
+        self.check()
 
     def transfer(self, i, j, amt):
         s = self.sim
@@ -361,68 +470,71 @@ class LedgerBase:
             s.violate('transfer gate breached')
             return False
         self.wal[i]['sent'][j] = self.sent[i][j] + amt          # write-ahead, then apply
+        self.wal_sent_hist[i][j] = max(self.wal_sent_hist[i][j], self.wal[i]['sent'][j])
         self.sent[i][j] += amt
-        s.xfers += 1
-        s.xfer_units += amt
-        lt = s.last_x.get((j, i))
-        if lt is not None and s.now - lt < PP_WIN:
-            s.pingpong += 1
-        s.last_x[(i, j)] = s.now
+        s.note_transfer(i, j, amt)
         self.check()
-        if s.crash_armed is not None and s.crash_armed == i:
+        if s.crash_armed == i and not s.sc.get('importer'):
             s.crash_mode = 'mid-transfer(after WAL, before send)'
             s.crash(i)
             return False
         return True
 
+    def credit(self, i, j, cumulative):
+        if cumulative <= self.recv[i][j]:
+            return
+        self.recv[i][j] = cumulative
+        self.max_recv[i][j] = max(self.max_recv[i][j], cumulative)
+        self.check()
+        s = self.sim
+        s.observe_recovery(i)
+
     def check(self):
-        """Full network audit after every grant / transfer / credit change.
-        (a) receiver never credits more than the sender's cumulative sent;
-        (b) every node's spend <= init + everything peers ever sent it (sender-side truth);
-        (c) node ledgers agree with the ground-truth oracle of granted units;
-        (d) sum(avail) + in-flight + sold == Q exactly (integers)."""
-        s, N = self.sim, self.N
-        tot_av = 0
-        infl = 0
-        for i in range(N):
-            si, ri = self.sent[i], self.recv[i]
+        s, nodes = self.sim, range(self.N)
+        tot_avail = in_flight = 0
+        for i in nodes:
+            si, ri, wal = self.sent[i], self.recv[i], self.wal[i]
+            if self.consumed[i] != wal['consumed'] or wal['consumed'] < self.wal_consumed_hist[i]:
+                s.regressions.add('consumed')
+                s.violate('WAL consumed regression at %d' % i)
+            if si != wal['sent'] or wal['sent'] != self.wal_sent_hist[i]:
+                s.regressions.add('sent')
+                s.violate('WAL sent regression at %d' % i)
             spent = self.consumed[i] + sum(si)
-            credit = self.init[i]
-            for j in range(N):
-                sji = self.sent[j][i]
-                credit += sji
-                if ri[j] > sji:
-                    s.violate('recv[%d][%d]=%d > sent[%d][%d]=%d' % (i, j, ri[j], j, i, sji))
-                infl += sji - ri[j]
-            if spent > credit:
-                s.violate('node %d spent %d > credit bound %d' % (i, spent, credit))
-            tot_av += self.init[i] + sum(ri) - sum(si) - self.consumed[i]
-        if tot_av + infl + s.sold - s.Q != 0:
-            s.violate('conservation diff %d' % (tot_av + infl + s.sold - s.Q))
+            if spent > self.init[i] + sum(self.max_recv[i]):
+                s.violate('spend exceeds delivered supply at %d' % i)
+            for j in nodes:
+                actual = self.sent[j][i]
+                if not 0 <= ri[j] <= actual:
+                    s.violate('recv[%d][%d]=%d outside [0,%d]' % (i, j, ri[j], actual))
+                in_flight += actual - ri[j]
+            tot_avail += self.init[i] + sum(ri) - spent
+        if tot_avail + in_flight + s.sold != s.Q:
+            s.violate('conservation diff %d' % (tot_avail + in_flight + s.sold - s.Q))
         if sum(self.consumed) != s.sold:
             s.violate('ledger consumed %d != oracle sold %d' % (sum(self.consumed), s.sold))
 
     def on_crash(self, i):
-        self.recv[i] = [0] * self.N                    # volatile memory lost
-        if self.sim.nowal:
-            self.consumed[i] = 0
-            self.sent[i] = [0] * self.N
-            self.wal[i] = {'consumed': 0, 'sent': [0] * self.N, 'epoch': 0}
-        else:
-            self.consumed[i] = self.wal[i]['consumed']
-            self.sent[i] = list(self.wal[i]['sent'])
+        self.recv[i] = [0] * self.N
+        wal = self.wal[i]
+        if self.sim.nowal in ('consumed', 'both'):
+            wal['consumed'] = 0
+        if self.sim.nowal in ('sent', 'both'):
+            wal['sent'] = [0] * self.N
+        self.consumed[i] = wal['consumed']
+        self.sent[i] = list(wal['sent'])
         self.check()
 
     def caught_up(self, i):
         return all(self.recv[i][x] == self.sent[x][i] for x in range(self.N) if x != i)
 
     def on_restart(self, i):
-        if not self.sim.nowal:
-            self.wal[i]['epoch'] += 1
-        if self.caught_up(i):
-            self.sim.recovered_at = self.sim.now
+        self.wal[i]['epoch'] += 1
+        self.check()
+        self.sim.observe_recovery(i)
 
     def final_check(self):
+        self.check()
         N = self.N
         infl = sum(self.sent[i][j] - self.recv[j][i] for i in range(N) for j in range(N))
         leak = sum(self.avail(i) for i in range(N)) + self.sim.sold - self.sim.Q
@@ -454,15 +566,15 @@ class GossipBase(LedgerBase):
     def start(self):
         rng = random.Random(self.sim.seed * 31 + 7)
         for i in range(self.N):
-            self.sim.at(rng.uniform(0, GOSSIP), self.tick, i)
+            self.sim.schedule(i, rng.uniform(0, GOSSIP), self.tick)
 
     def note_demand(self, i):
-        t = self.sim.now
+        t = self.sim.proper(i)
         self.est[i] = self.est[i] * math.exp(-(t - self.est_t[i]) / TAU) + 1.0 / TAU
         self.est_t[i] = t
 
     def rate(self, i):
-        return self.est[i] * math.exp(-(self.sim.now - self.est_t[i]) / TAU)
+        return self.est[i] * math.exp(-(self.sim.proper(i) - self.est_t[i]) / TAU)
 
     def mk(self, i, j, typ, a, lam):
         self.seq[i] += 1
@@ -488,7 +600,7 @@ class GossipBase(LedgerBase):
                 self.control(i)
             if not s.down[i]:
                 self.broadcast(i, 'ST')
-        s.at(s.now + GOSSIP, self.tick, i)
+        s.schedule(i, GOSSIP, self.tick)
 
     def control(self, i):
         pass
@@ -498,19 +610,14 @@ class GossipBase(LedgerBase):
 
     def on_msg(self, i, j, m):
         s = self.sim
-        if m['s'] > self.recv[i][j]:
-            self.recv[i][j] = m['s']                      # monotone max: idempotent under dup/reorder
-            self.check()
-            if (s.restart_at is not None and s.recovered_at is None and i == s.crash_node
-                    and self.caught_up(i)):
-                s.recovered_at = s.now
+        self.credit(i, j, m['s'])
         k = (m['e'], m['q'])
         if k > self.rep_k[i][j]:
             self.rep_k[i][j] = k
             self.rep_a[i][j] = m['a']
             self.rep_r[i][j] = m['r']
             self.rep_l[i][j] = m.get('l', 0) / 1000.0
-            self.rep_t[i][j] = s.now
+            self.rep_t[i][j] = s.proper(i)
         self.react(i, j, m)
 
     def on_crash(self, i):
@@ -523,7 +630,7 @@ class GossipBase(LedgerBase):
         self.rep_k[i] = [(-1, -1)] * N
         self.seq[i] = 0
         self.est[i] = 0.0
-        self.est_t[i] = self.sim.now
+        self.est_t[i] = self.sim.proper(i)
 
 
 class NaiveTransfer(GossipBase):
@@ -536,12 +643,13 @@ class NaiveTransfer(GossipBase):
             return
         a = self.avail(i)
         aj = self.rep_a[i][j]
-        if a - aj >= 2:
-            if self.transfer(i, j, (a - aj) // 2):
+        # The receiver can temporarily report a negative balance during recv reconstruction.
+        if a > 0 and a - aj >= 2:
+            if self.transfer(i, j, min(a, (a - aj) // 2)):
                 self.send_one(i, j, 'ST')
 
 
-class ConservationField(GossipBase):
+class ConservationFieldV1(GossipBase):
     WITH_LAM = True
 
     def react(self, i, j, m):
@@ -554,13 +662,13 @@ class ConservationField(GossipBase):
             return
         a = self.avail(i)
         lam = max(self.rate(i), LAM_FLOOR)
-        if a < lam * LOW_RUNWAY and s.now - self.last_pulse[i] >= PULSE_INT:
-            self.last_pulse[i] = s.now
+        if a < lam * LOW_RUNWAY and s.proper(i) - self.last_pulse[i] >= PULSE_INT:
+            self.last_pulse[i] = s.proper(i)
             self.broadcast(i, 'PL')
 
     def control(self, i):
         s, N = self.sim, self.N
-        now = s.now
+        now = s.proper(i)
         a_i = self.avail(i)
         if a_i <= 0:
             return
@@ -594,7 +702,7 @@ class ConservationField(GossipBase):
             amt = int(GAMMA * min(surplus * d / D, d))
             if amt < 1 and d >= 1 and surplus >= 1:
                 amt = 1
-            cap = int((a_i * lj - aj * lam_i) / (lj + lam_i))   # never invert runway order
+            cap = int((a_i * lj - aj * lam_i) / (lj + lam_i))   # pairwise bound against this snapshot
             amt = min(amt, cap, a_i)
             if amt < 1:
                 continue
@@ -604,9 +712,316 @@ class ConservationField(GossipBase):
             self.send_one(i, j, 'ST')
 
 
-MECHS = {'CentralLock': CentralLock, 'StaticEscrow': StaticEscrow,
-         'NaiveTransfer': NaiveTransfer, 'ConservationField': ConservationField}
-MECH_ORDER = ['CentralLock', 'StaticEscrow', 'NaiveTransfer', 'ConservationField']
+V2_WAKE = 0.02
+PROBE_GAP = 5
+H_M = 64
+SMOOTH = 1 - math.exp(-1 / 12)
+
+
+@dataclass
+class Edge:
+    # Only a newer *direct* report replaces this tuple of observations.
+    key: tuple = (-1, -1)
+    rep_a: int = 0
+    rep_r: int = 0
+    dq: int = 0
+    requests: int = 0
+    pulse: int = -1
+    last_seen: int = -1
+    last_probe: int = -1
+    probe: int = 0
+    open_ci: int = 0
+    open_step: int = 0
+    unacked_step: int = -1
+    last_echo: int = -1
+    anchor_ci: int = 0
+    anchor_cj: int = 0
+    anchored: bool = False
+    w_bar: float = 1.0
+    w_var: float = 0.0
+    rtt_ci: float = 0.0
+    u_bar: float = 0.0
+    v_bar: float = 0.0
+    cycle_bar: float = 0.0
+    served: tuple = (-1, -1)
+
+    def limit(self):
+        return 5 * (self.w_bar + 3 * math.sqrt(self.w_var))
+
+    def nu_peer(self):
+        # Scale the remote cut by the fraction of a cycle covered by a flight.
+        return self.v_bar * self.w_bar / self.cycle_bar if self.cycle_bar else 0.0
+
+
+class ConservationFieldV2(LedgerBase):
+    TRANSFERS = True
+
+    def __init__(self, sim):
+        super().__init__(sim)
+        self.req_cnt = [0] * self.N
+        self.last_control = [0] * self.N
+        self.pool = [0.0] * self.N
+        self.local_step = [0] * self.N
+        self.seq = [0] * self.N
+        self.edges = [[Edge() for _ in range(self.N)] for _ in range(self.N)]
+        self.hint_key = [[(-1, -1)] * self.N for _ in range(self.N)]
+        self.hint_a = [[0] * self.N for _ in range(self.N)]
+        self.hint_vq = [[0] * self.N for _ in range(self.N)]
+        self.hint_cursor = list(range(self.N))
+        self.last_pulse = [-1] * self.N
+        self.coalesced = self.stalls = self.max_cap = 0
+
+    def start(self):
+        rng = random.Random(self.sim.seed * 31 + 7)
+        for i in range(self.N):
+            self.sim.schedule(i, rng.uniform(0, V2_WAKE), self.sim.wake)
+
+    def note_demand(self, i):
+        self.req_cnt[i] += 1
+
+    def on_crash(self, i):
+        super().on_crash(i)
+        self.last_control[i] = 0
+        self.pool[i] = 0.0
+        self.seq[i] = self.local_step[i] = 0
+        self.edges[i] = [Edge() for _ in range(self.N)]
+        self.hint_key[i] = [(-1, -1)] * self.N
+        self.hint_a[i] = [0] * self.N
+        self.hint_vq[i] = [0] * self.N
+        self.last_pulse[i] = -1
+        self.hint_cursor[i] = i
+
+    def on_restart(self, i):
+        super().on_restart(i)
+        self.advertise(i)
+
+    def emit(self, i, j, typ='ST', allow_ping=False, aq=0):
+        step, edge = self.local_step[i], self.edges[i][j]
+        self.seq[i] += 1
+        epoch = self.wal[i]['epoch']
+        m = dict(t=typ, f=i, e=epoch, q=self.seq[i], s=self.sent[i][j], r=self.recv[i][j],
+                 a=self.avail(i), c=self.req_cnt[i], dq=self.req_cnt[i])
+        if aq:
+            m['aq'] = aq
+        if allow_ping:
+            edge.last_probe = step
+            if edge.probe and step - edge.open_step > edge.limit():
+                edge.probe = 0
+                edge.anchored = False
+            if not edge.probe:
+                # Pair the incarnation with the sequence so an old echo cannot close a new probe.
+                n = epoch + self.seq[i]
+                edge.probe = m['p'] = n * (n + 1) // 2 + epoch
+                edge.open_ci, edge.open_step = self.req_cnt[i], step
+            for _ in range(self.N - 2):
+                k = (self.hint_cursor[i] + 1) % self.N
+                while k == i or k == j:
+                    k = (k + 1) % self.N
+                self.hint_cursor[i] = k
+                hint = self.edges[i][k]
+                if hint.last_seen >= 0:
+                    m['g'] = [k, *hint.key, hint.rep_a, round(hint.nu_peer() * 1000)]
+                    break
+        self.sim.send(i, j, m)
+
+    def close_probe(self, i, edge, cj):
+        step, ci = self.local_step[i], self.req_cnt[i]
+        flight_ci = ci - edge.open_ci
+        w_steps = max(1, step - edge.open_step)
+        edge.probe = 0
+        reset = (not edge.anchored or step - edge.last_echo > max(edge.limit(), 2 * PROBE_GAP, self.N)
+                 or cj < edge.anchor_cj)
+        beta = 1.0 if edge.last_echo < 0 else SMOOTH
+        diff = w_steps - edge.w_bar
+        edge.w_bar += beta * diff
+        edge.w_var = (1 - beta) * (edge.w_var + beta * diff * diff)
+        self.pool[i] += SMOOTH * (flight_ci - self.pool[i])
+        edge.rtt_ci += beta * (flight_ci - edge.rtt_ci)
+        if not reset:
+            du, dv = ci - edge.anchor_ci, cj - edge.anchor_cj
+            weight = SMOOTH if edge.cycle_bar else 1.0
+            edge.u_bar += weight * (du - edge.u_bar)
+            edge.v_bar += weight * (dv - edge.v_bar)
+            edge.cycle_bar += weight * (max(1, step - edge.last_echo) - edge.cycle_bar)
+        edge.anchored = True
+        edge.anchor_ci, edge.anchor_cj, edge.last_echo = ci, cj, step
+
+    def on_msg(self, i, j, m):
+        advanced = m['s'] > self.recv[i][j]
+        self.credit(i, j, m['s'])
+        edge, step = self.edges[i][j], self.local_step[i]
+        key = (m['e'], m['q'])
+        if key > edge.key:
+            if key[0] != edge.key[0] or step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit()):
+                edge.anchored = False
+            if m['r'] == self.sent[i][j]:
+                edge.unacked_step = -1
+            elif m['r'] > edge.rep_r or edge.unacked_step < 0:
+                edge.unacked_step = step
+            edge.key, edge.rep_a, edge.rep_r, edge.dq = key, m['a'], m['r'], m['dq']
+            edge.requests = m['c']
+            edge.last_seen = step
+            if m['t'] == 'PL':
+                edge.pulse = step
+        if 'g' in m:
+            k, e, q, a, vq = m['g']
+            if (e, q) > self.hint_key[i][k]:
+                self.hint_key[i][k], self.hint_a[i][k], self.hint_vq[i][k] = (e, q), a, vq
+        if edge.probe and m.get('aq') == edge.probe and m['e'] == edge.key[0]:
+            self.close_probe(i, edge, m['c'])
+        if advanced or 'p' in m or m['r'] < self.sent[i][j]:
+            self.emit(i, j, allow_ping=False, aq=m.get('p', 0))
+
+    def peers(self, i):
+        step = self.local_step[i]
+        for j, edge in enumerate(self.edges[i]):
+            if edge.last_seen < 0 or step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit()):
+                continue
+            infl = self.sent[i][j] - edge.rep_r
+            yield j, edge, max(0, edge.rep_a + infl), infl, edge.nu_peer()
+
+    def after_request(self, i):
+        step = self.local_step[i]
+        if self.last_pulse[i] == step:
+            return
+        a = self.avail(i)
+        if a > 0 and a > PROBE_GAP * max(e.rtt_ci for e in self.edges[i]):
+            return
+        peers = list(self.peers(i))
+        if a + sum(p[2] for p in peers) <= 0:
+            return
+        rich = [(aj, j) for j, _, aj, _, _ in peers if aj > max(0, a)]
+        if rich:
+            self.last_pulse[i] = step
+            for _, j in sorted(rich, reverse=True)[:2]:
+                self.emit(i, j, 'PL')
+
+    def advertise(self, i):
+        step = self.local_step[i]
+        rr = (i - 1 - step % (self.N - 1)) % self.N
+        row = self.edges[i]
+
+        def priority(j):
+            e = row[j]
+            nu = self.hint_vq[i][j] / 1000 if self.hint_key[i][j] > e.key else e.nu_peer()
+            change = max(0, e.requests - e.anchor_cj)
+            return (e.unacked_step >= 0, (step - e.last_probe) * (1 + nu + change), -e.last_seen)
+
+        stale = max((j for j in range(self.N) if j != i and j != rr), key=priority, default=rr)
+        for j in dict.fromkeys((stale, rr)):
+            edge = row[j]
+            if edge.last_probe < 0 or step - edge.last_probe >= max(PROBE_GAP, edge.w_bar):
+                self.emit(i, j, allow_ping=True)
+
+    def drain(self, i):
+        self.local_step[i] += 1
+        self.advertise(i)
+
+    def wake(self, i):
+        self.local_step[i] += 1
+        elapsed = self.local_step[i] - self.last_control[i]
+        urgent = any(e.pulse >= self.last_control[i] or (e.last_seen >= 0 and e.rep_a <= 0)
+                     for e in self.edges[i])
+        if (elapsed < 2 and not urgent) or self.control(i, elapsed):
+            self.advertise(i)
+
+    def control(self, i, delta_step):
+        self.last_control[i] = self.local_step[i]
+        a = self.avail(i)
+        if a <= 0:
+            return True
+        step = self.local_step[i]
+        peers = list(self.peers(i))
+        if not peers:
+            return True
+        A = a + sum(p[2] for p in peers)
+        nu_i = self.pool[i]
+        # Less than one arrival over the estimator memory is indistinguishable from silence.
+        if nu_i < SMOOTH:
+            nu_i = 0.0
+        cuts = [e for _, e, _, _, _ in peers if e.cycle_bar]
+        if not cuts:
+            return True
+        n_rtt = sum(e.u_bar * e.w_bar / e.cycle_bar for e in cuts) / len(cuts) + sum(p[4] for p in peers)
+        req = A / max(n_rtt, 1)
+        x = req / H_M
+        alpha = -math.expm1(-x) / x if x else 1.0
+        candidates = []
+        local = sum(e.u_bar / e.cycle_bar for e in cuts) / len(cuts)
+        # Pooled flights see local demand shifts before a full sparse sweep returns.
+        local = min(local, (self.pool[i] + math.sqrt(self.pool[i])) / (sum(e.w_bar for e in cuts) / len(cuts)))
+        total = local + sum(e.v_bar / e.cycle_bar for e in cuts)
+        if not total:
+            return True
+        prior = (1 - alpha) / (len(cuts) + 1)
+        wi = prior + alpha * local / total
+        barrier = (0.75 * math.sqrt(wi * (1 - wi) * min(A, n_rtt))
+                   if all(p[2] > 0 for p in peers) else 0.0)
+        free = 1 if a == 1 else max(0, math.floor(a - A * wi - barrier + 0.5))
+        if not free:
+            return True
+        for j, edge, aj, infl, nu_j in peers:
+            unacked = step - edge.unacked_step if edge.unacked_step >= 0 else 0
+            if infl > 0 and unacked > edge.limit():
+                self.stalls += 1
+                continue
+            if not edge.cycle_bar:
+                continue
+            avg = (edge.u_bar + edge.v_bar) * 0.5
+            u = (1 - alpha) * avg + alpha * edge.u_bar
+            v = (1 - alpha) * avg + alpha * edge.v_bar
+            if u + v == 0:
+                continue
+            cap = max(2, math.ceil(2.2 * nu_j + 1))
+            self.max_cap = max(self.max_cap, cap)
+            room = cap - infl
+            if room <= 0:
+                continue
+            q_star = (a * v - aj * u) / (u + v)
+            if q_star <= 0:
+                continue
+            w_eff = max(edge.w_bar, step - edge.open_step if edge.probe else 0, unacked)
+            gamma = -math.expm1(-delta_step / (math.e * w_eff))
+            if a == 1:
+                if (req < H_M / 2 and aj == 0 and infl == 0 and nu_i < 0.45
+                        and nu_j > max(2 * nu_i, 0.5) and (edge.key[0], edge.dq) > edge.served
+                        and edge.dq > 0 and not any(b >= 1 and nu < nu_i for _, _, b, _, nu in peers)):
+                    candidates.append((nu_j, j, 1))
+            else:
+                wj = prior + alpha * (edge.v_bar / edge.cycle_bar) / total
+                deficit = A * wj - aj
+                if deficit > 0 and (q_star >= 1 or aj == 0):
+                    flow = gamma * min(q_star, deficit)
+                    if aj == 0 or deficit >= 1 and req < H_M / 2:
+                        flow = max(1, flow)
+                    candidates.append((min(room, flow), j, room))
+        if not candidates:
+            return True
+        scale = min(1.0, free / sum(c[0] for c in candidates))
+        for flow, j, room in sorted(candidates, reverse=True):
+            if free <= 0:
+                break
+            amount = min(free, room, max(int(self.edges[i][j].rep_a <= 0 or a == 1), round(flow * scale)))
+            if not amount:
+                continue
+            edge = self.edges[i][j]
+            if self.sent[i][j] - edge.rep_r + amount > max(2, math.ceil(2.2 * edge.nu_peer() + 1)):
+                raise AssertionError('edge cap exceeded')
+            if not self.transfer(i, j, amount):
+                return False
+            if a == 1:
+                self.coalesced += 1
+                edge.served = (edge.key[0], edge.dq)
+            if edge.unacked_step < 0:
+                edge.unacked_step = step
+            free -= amount
+            self.emit(i, j)
+        return True
+
+
+MECHS = {m.__name__: m for m in (CentralLock, StaticEscrow, NaiveTransfer,
+                                  ConservationFieldV1, ConservationFieldV2)}
+MECH_ORDER = list(MECHS)
 
 
 # ----------------------------------------------------------------------------- scenarios
@@ -643,6 +1058,24 @@ SCENARIOS = [
          rate=400.0, weights=lambda t: [0.4, 0.3, 0.1, 0.1, 0.1],
          owd=0.010, jit=0.20, loss=0.01, dup=0.0, reorder=0.0,
          latmult=lambda t: 10.0 if 5.0 <= t < 12.0 else 1.0),
+    dict(key='S6_strand', title='Cold nodes stop completely, node 0 takes all demand', N=5,
+         Q=1000, dur=15.0, exact_n=1500, weights=w_step(5, [0.2]*5, [1, 0, 0, 0, 0]),
+         owd=0.020, jit=0.25, loss=0.03, dup=0.0, reorder=0.05, latmult=ONE, flip=5.0),
+    dict(key='S7_N20', title='20-node WAN hotspot flip', N=20, Q=2800, dur=6.0, rate=500.0,
+         weights=w_step(3, [76] + [1]*19, [1]*19 + [76]), flip=3.0, seeds=5,
+         owd=0.020, jit=0.25, loss=0.03, dup=0.0, reorder=0.05, latmult=ONE),
+    dict(key='S8_crash_importer', title='Incoming transfer to a hot net importer, WAL restart',
+         N=5, Q=6000, dur=15.0, rate=450.0, weights=w_step(10, [0.55] + [0.1125]*4, [0.85] + [0.0375]*4),
+         owd=0.020, jit=0.25, loss=0.03, dup=0.0, reorder=0.05, latmult=ONE,
+         crash=(0, 10.0, 0.5), importer=True),
+    dict(key='S9_clock', title='Equal physical load, 2.5x vs 0.4x clocks, partition', N=2,
+         Q=4000, dur=20.0, rate=200.0, weights=lambda t: [0.5, 0.5],
+         clocks=[(1e7, 2.5), (0, 0.4)], owd=0.020, jit=0.10, loss=0.0, dup=0.0,
+         reorder=0.0, latmult=ONE, partition=lambda t, i, j: 6 <= t < 14, part_win=(6, 14)),
+    dict(key='S10_half_duplex', title='0 -> 1 blocked, 1 -> 0 alive', N=2, Q=4000,
+         dur=20.0, rate=200.0, weights=lambda t: [0.2, 0.8],
+         owd=0.020, jit=0.10, loss=0.0, dup=0.0, reorder=0.0, latmult=ONE,
+         partition=lambda t, i, j: i == 0 and j == 1 and 4 <= t < 12, part_win=(4, 12)),
 ]
 for _sc in SCENARIOS:
     _sc.setdefault('partition', None)
@@ -673,13 +1106,17 @@ def gen_requests(sc, seed):
     return out
 
 
+def ratio(n, d):
+    return n / d if d else math.nan
+
+
 def collect(sim):
     recs, sc, Q = sim.recs, sim.sc, sim.Q
     n = len(recs)
     ok = sum(1 for r in recs if r[2])
     fr = sum(1 for r in recs if r[4])
     lats = [r[3] * 1000 for r in recs]
-    res = dict(req=n, ok=ok, fr=fr, succ=ok / n, frr=fr / n, sold=sim.sold, fill=sim.sold / Q,
+    res = dict(req=n, ok=ok, fr=fr, succ=ratio(ok, n), frr=ratio(fr, n), sold=sim.sold, fill=sim.sold / Q,
                p50=pct(lats, 0.5), p99=pct(lats, 0.99), kb=sim.bytes / 1024.0,
                wkb=sim.wire_bytes / 1024.0, maxpkt=sim.maxpkt, pkts=sim.pkts,
                bytype=dict(sim.by_type), maxbytype=dict(sim.max_by_type),
@@ -687,24 +1124,33 @@ def collect(sim):
                viol_first=sim.viol_first, pending=len(sim.pending_arr),
                sellout_t=sim.last_commit_t, unsold=Q - sim.sold)
     res.update(sim.final)
+    active = sim.wire_bytes - sim.drain_bytes
+    res.update(active=active, drain=sim.drain_bytes, active_bps=ratio(active, ok),
+               drain_bps=ratio(sim.drain_bytes, ok), checked=sim.wire_checked,
+               regressions=sim.regressions, peak_blocked=sim.peak_blocked,
+               coalesced=getattr(sim.mech, 'coalesced', 0), stalls=getattr(sim.mech, 'stalls', 0),
+               crash_consumed=sim.crash_consumed, crash_balance=sim.crash_balance,
+               blocked_start=sim.blocked_start, blocked_end=sim.blocked_end,
+               max_cap=getattr(sim.mech, 'max_cap', 0), rate_sample=sim.rate_sample,
+               unacked=(sim.mech.sent[0][1] - sim.mech.edges[0][1].rep_r if sim.v2 else 0))
     if sc.get('part_win'):
         a, b = sc['part_win']
         w = [r for r in recs if a <= r[0] < b]
-        res['part_succ'] = sum(r[2] for r in w) / len(w)
+        res['part_succ'] = ratio(sum(r[2] for r in w), len(w))
         w2 = [r for r in recs if sc.get('flip', a) <= r[0] < b]
-        res['part_flip_succ'] = sum(r[2] for r in w2) / len(w2)
+        res['part_flip_succ'] = ratio(sum(r[2] for r in w2), len(w2))
         w3 = [r for r in recs if b <= r[0] < b + 1.0]
-        res['heal1s_succ'] = sum(r[2] for r in w3) / len(w3)
+        res['heal1s_succ'] = ratio(sum(r[2] for r in w3), len(w3))
     if sc.get('flip'):
         f = sc['flip']
         w = [r for r in recs if f <= r[0] < f + 1.0]
-        res['flip1s_frr'] = sum(r[4] for r in w) / len(w)
+        res['flip1s_frr'] = ratio(sum(r[4] for r in w), len(w))
     w = [r for r in recs if r[5] > 0.10 * Q]
-    res['early_frr'] = (sum(r[4] for r in w) / len(w)) if w else float('nan')
+    res['early_frr'] = (ratio(sum(r[4] for r in w), len(w))) if w else float('nan')
     for lab, frac in (('l10', 0.10), ('l5', 0.05)):
         w = [r for r in recs if 1 <= r[5] <= frac * Q]
         res[lab + '_n'] = len(w)
-        res[lab + '_frr'] = (sum(r[4] for r in w) / len(w)) if w else float('nan')
+        res[lab + '_frr'] = (ratio(sum(r[4] for r in w), len(w))) if w else float('nan')
         res[lab + '_ok'] = sum(r[2] for r in w)
     if sc.get('crash'):
         res['crash_mode'] = sim.crash_mode
@@ -730,135 +1176,259 @@ def f_pct(x):
     return 'n/a' if x != x else '%.2f%%' % (100 * x)
 
 
+V2 = 'ConservationFieldV2'
+
+
+def test_wire():
+    for extra in (dict(l=1), dict(a=1.0), dict(p=True), dict(t='timestamp'), dict(g=[0, 0, 0, 0, 0.0])):
+        try:
+            audit_wire({'t': 'ST', **extra})
+        except AssertionError:
+            continue
+        raise AssertionError('wire accepted invalid fields')
+
+
+def test_crash_points():
+    sc = dict(SCENARIOS[1], Q=4, partition=None, jit=0, crash=(0, 0, 0.1))
+    cases = ('before WAL', 'after WAL before send', 'after send before recv', 'after recv before ack')
+    for point in cases:
+        sim = Sim(sc, V2, 0)
+        b = sim.mech
+        if point == cases[0]:
+            sim.crash(0)
+            assert b.wal[0]['sent'][1] == 0
+        elif point == cases[1]:
+            sim.crash_armed = 0
+            committed = b.transfer(0, 1, 1)
+            assert not committed and sim.down[0] and not sim.pkts
+        else:
+            b.transfer(0, 1, 1)
+            b.emit(0, 1)
+            if point == cases[2]:
+                assert not b.recv[1][0] and sim.q
+                sim.crash(0)
+            else:
+                delivery, _, _, (src, dst, packet) = heapq.heappop(sim.q)
+                sim.now = delivery
+                b.credit(dst, src, packet['s'])
+                assert b.recv[1][0] == 1 and b.edges[0][1].rep_r == 0 and not sim.q
+                sim.crash(1)
+        sim.advance(0.2)
+        if point == cases[0]:
+            b.transfer(0, 1, 1)
+        # Reconnect via the restarted peer. Only normal cumulative packets rebuild credit.
+        b.emit(1, 0, allow_ping=True)
+        sim.advance(0.4)
+        assert b.sent[0][1] == b.recv[1][0] == b.edges[0][1].rep_r == 1
+        for rid, node in enumerate([0, 1, 1, 1, 1]):
+            sim.arrive(rid, node)
+        assert sim.sold == 4 and not sim.recs[-1][2] and not any(b.final_check().values())
+        assert not sim.over and not sim.nviol and sim.wire_checked == sim.pkts
+    return ', '.join(cases)
+
+
+def test_reboot_snapshot():
+    # Node 1 imports a unit and spends both. Node 2 still owns one unit.
+    sc = dict(SCENARIOS[1], N=3, Q=3, partition=None, jit=0, crash=(1, 0, 0.1))
+    sim = Sim(sc, V2, 0)
+    b = sim.mech
+    b.transfer(0, 1, 1)
+    b.emit(0, 1)
+    sim.advance(0.1)
+    sim.arrive(0, 1)
+    sim.arrive(1, 1)
+    sim.crash(1)
+    # Only node 2 has supplied a snapshot. Local -1 plus peer +1 sums to zero.
+    sim.advance(0.2)
+    b.emit(2, 1)
+    sim.advance(0.225)
+    assert b.avail(1) == -1 and sum(p[2] for p in b.peers(1)) == 1
+    before = sim.by_type['PL']
+    sim.arrive(2, 1)
+    assert sim.by_type['PL'] == before
+    direct = b.edges[0][1]
+    assert (direct.rep_a, direct.rep_r) == (-1, 0)
+    assert next(p[2] for p in b.peers(0) if p[0] == 1) == 0
+    sim.advance(0.4)
+    assert b.avail(1) == 0 and not sim.nviol and not any(b.final_check().values())
+
+
+def test_last_unit():
+    sc = dict(SCENARIOS[1], Q=2, dur=2, partition=None, jit=0)
+    sim = Sim(sc, V2, 0)
+    sim.run([(k / 100, 1) for k in range(150)])
+    assert sim.sold == 2 and sim.transfers == [(0, 1, 1)] and sim.mech.coalesced == 1
+    assert not any(sim.final.values()) and not sim.nviol and sim.wire_checked == sim.pkts
+
+
+def ledger_snapshot(sim):
+    b = sim.mech
+    return json.dumps([b.consumed, b.sent, b.recv, sim.transfers], separators=(',', ':')).encode()
+
+
+def test_replay():
+    sc = dict(SCENARIOS[1], Q=500, dur=4, rate=160, partition=None,
+              weights=w_step(2, [0.95, 0.05], [0.05, 0.95]), loss=0.08, dup=0.1, reorder=0.1)
+    source = Sim(sc, V2, 7)
+    source.trace, source.emissions = [], []
+    source.run(gen_requests(sc, 7))
+    assert source.transfers and not source.nviol and not any(source.final.values())
+    expected = ledger_snapshot(source)
+    for clocks in ([(0, 1), (0, 1)], [(1e7, 2.5), (0, 0.4)]):
+        replay = Sim(dict(sc, clocks=clocks), V2, 7)
+        replay.emissions = []
+        replay.replaying = True  # Recorded deliveries are the only network inputs.
+        b = replay.mech
+        handlers = dict(arrive=replay.arrive, on_msg=b.on_msg, wake=b.wake, drain=b.drain)
+        for index, (event, args) in enumerate(source.trace):
+            replay.now = index / clocks[0][1]
+            handlers[event](*args)
+        assert ledger_snapshot(replay) == expected and not replay.nviol
+        assert replay.wire_checked == source.pkts and replay.emissions == source.emissions
+    return len(source.trace), len(source.transfers)
+
+
+def aggregate(rows, field, op=mean):
+    values = [r[field] for r in rows if math.isfinite(r[field])]
+    return op(values) if values else math.nan
+
+
+def summary(rows, field, op=max, fmt='%.1f'):
+    def display(v):
+        if not math.isfinite(v):
+            return 'n/a'
+        return f_pct(v) if fmt == '%' else fmt % v
+    return '/'.join(display(aggregate(rows, field, f)) for f in (mean, op))
+
+
+def report(sc, results):
+    print("\n## %s  %s  (N=%d Q=%d RTT=%gms loss=%g%% dup=%g%% reorder=%g%% seeds=%d)" % (
+        sc['key'], sc['title'], sc['N'], sc['Q'], 2000*sc['owd'], 100*sc['loss'],
+        100*sc['dup'], 100*sc['reorder'], len(results[V2])))
+    print('| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | '
+          'false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | '
+          'transfer units mean | transfers mean | pingpong mean/max |')
+    print('|' + '---|' * 14)
+    for name, rows in results.items():
+        print('| %s | %d | %d | %d | %d | %s | %s | %s | %s | %.1f | %s | %.1f | %.1f | %s |' % (
+            name, aggregate(rows, 'over', max), aggregate(rows, 'viol', max),
+            max(abs(r['leak']) for r in rows), aggregate(rows, 'infl', max),
+            summary(rows, 'succ', min, '%'), summary(rows, 'frr', max, '%'),
+            summary(rows, 'fill', min, '%'), summary(rows, 'unsold'), aggregate(rows, 'p50'),
+            summary(rows, 'p99'), aggregate(rows, 'xu'), aggregate(rows, 'xn'), summary(rows, 'pp')))
+    print('\n| mechanism | active wire B | drain wire B | active B/success | drain B/success | '
+          'emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |')
+    print('|' + '---|' * 8)
+    for name, rows in results.items():
+        tags = sorted({t for r in rows for t in r['bytype']})
+        details = ', '.join('%s=%.1f/%d' % (t, mean([r['bytype'].get(t, 0) for r in rows]),
+                            max(r['maxbytype'].get(t, 0) for r in rows)) for t in tags)
+        print('| %s | %.1f | %.1f | %.2f | %.2f | %.1f | %d | %s |' % (
+            name, aggregate(rows, 'active'), aggregate(rows, 'drain'), aggregate(rows, 'active_bps'),
+            aggregate(rows, 'drain_bps'), aggregate(rows, 'pkts'), aggregate(rows, 'maxpkt', max), details))
+    print('\nDiagnostics (mean/max unless stated, missing windows excluded)')
+    for name, rows in results.items():
+        parts = ['FR >10%%=%s' % summary(rows, 'early_frr', max, '%'),
+                 'FR last10%%=%s' % summary(rows, 'l10_frr', max, '%'),
+                 'FR last5%%=%s' % summary(rows, 'l5_frr', max, '%'),
+                 'last5%% seeds=%d' % sum(r['l5_n'] > 0 for r in rows),
+                 'orphan grants=' + summary(rows, 'orph')]
+        if sc.get('flip'):
+            parts.append('FR flip+1s=' + summary(rows, 'flip1s_frr', max, '%'))
+        if sc.get('part_win'):
+            for field, label in [('part_succ', 'partition'), ('part_flip_succ', 'post-flip partition'),
+                                 ('heal1s_succ', 'heal+1s')]:
+                parts.append(label + ' success mean/min=' + summary(rows, field, min, '%'))
+        if sc.get('crash'):
+            parts.append('modes=%s crash range=%.3f..%.3f rebuild ms=%s' % (
+                sorted({r['crash_mode'] for r in rows}), aggregate(rows, 'crashed_at', min),
+                aggregate(rows, 'crashed_at', max), summary(rows, 'recov_ms')))
+            if name != 'CentralLock':
+                parts.append('pre-crash consumed min=%d reset balance min=%d' % (
+                    aggregate(rows, 'crash_consumed', min), aggregate(rows, 'crash_balance', min)))
+        if sc['key'] == 'S4':
+            parts.append('last5%% requests/sales mean=%.1f/%.1f last commit s=%.2f' % (
+                aggregate(rows, 'l5_n'), aggregate(rows, 'l5_ok'), aggregate(rows, 'sellout_t')))
+        if sc['key'] == 'S9_clock' and name == 'ConservationFieldV1':
+            rates = [mean([r['rate_sample'][i] for r in rows]) for i in (0, 1)]
+            parts.append('local rates at partition=%.2f/%.2f ratio=%.2f (expected 6.25)' % (
+                *rates, ratio(rates[1], rates[0])))
+        if sc['key'] == 'S10_half_duplex':
+            parts.append('blocked mass start/peak/end maxima=%d/%d/%d' % tuple(
+                aggregate(rows, k, max) for k in ('blocked_start', 'peak_blocked', 'blocked_end')))
+            if name == V2:
+                parts.append('cap max=%d stalled checks=%s final unacked max=%d' % (
+                    aggregate(rows, 'max_cap', max), summary(rows, 'stalls'), aggregate(rows, 'unacked', max)))
+        if name == V2:
+            parts.append('DAG sends=' + summary(rows, 'coalesced'))
+        print('  %s  %s' % (name, ', '.join(parts)))
+
+
 def main():
-    t_start = time.time()
-    seeds = list(range(1, 11))
-    results = {}
+    start = time.monotonic()
+    if not __debug__:
+        raise RuntimeError('Run without -O to keep invariant checks enabled')
+    print('# Conservation Field  |  V1 vs V2  |  deterministic seeds starting at 1')
+    print('V1 cadence=%g, damping=%g, deadband=%g, EWMA=%g, low=%g, pulse=%g, stale=%g (local s)' % (
+          GOSSIP, GAMMA, DEADBAND, TAU, LOW_RUNWAY, PULSE_INT, STALE))
+    print('V2 local cadence=%g s, regular control=2 steps, probe gap=%d steps, 12 cycles, H_M=%d, sigma=0.75, flight factor=2.2, probe fanout<=2' % (V2_WAKE, PROBE_GAP, H_M))
+    print('Wire includes network duplicates. Active=[0,duration), drain=%g s. Both use all client successes.' % DRAIN)
+    test_wire()
+    print('PASS wire negative cases 5/5')
+    print('PASS crash 4/4  ' + test_crash_points())
+    test_reboot_snapshot()
+    print('PASS reboot snapshot  negative balance compensated before clamp, no PL at A=0')
+    test_last_unit()
+    print('PASS Q=2 [1,0]  sold=2 unsold=0 DAG transfers=1')
+    print('PASS causal trace replay  events=%d transfers=%d two fresh clock configurations, byte-identical ledgers and transfers' % test_replay())
     failures = []
+    main_runs = checked = negative_checked = 0
     for sc in SCENARIOS:
-        for m in MECH_ORDER:
-            rs = [run_one(sc, m, s) for s in seeds]
-            results[(sc['key'], m)] = rs
-            for s, r in zip(seeds, rs):
-                bad = []
-                if r['over']:
-                    bad.append('over=%d' % r['over'])
-                if r['viol']:
-                    bad.append('viol=%d %s' % (r['viol'], r['viol_first']))
-                if r['leak'] != 0:
-                    bad.append('leak=%d' % r['leak'])
-                if r['infl'] != 0:
-                    bad.append('inflight=%d' % r['infl'])
-                if r['ledger_vs_oracle'] != 0:
-                    bad.append('ledger_vs_oracle=%d' % r['ledger_vs_oracle'])
-                if r['pending']:
-                    bad.append('pending=%d' % r['pending'])
+        seeds = range(1, sc.get('seeds', 10) + 1)
+        results = {}
+        for name in MECH_ORDER:
+            rows = [run_one(sc, name, seed) for seed in seeds]
+            results[name] = rows
+            for seed, r in zip(seeds, rows):
+                main_runs += 1
+                bad = [field for field in ('over', 'viol', 'leak', 'infl', 'ledger_vs_oracle', 'pending') if r[field]]
+                if sc.get('crash') and not math.isfinite(r['recov_ms']):
+                    bad.append('no recovery')
+                if sc.get('importer') and name.startswith('ConservationField'):
+                    if (r['crash_mode'] != 'importer after recv before ack' or r['crash_balance'] >= 0
+                            or r['crash_consumed'] <= 1.8 * (sc['Q'] // sc['N'])):
+                        bad.append('importer not exercised')
+                if name == V2:
+                    checked += r['checked']
+                    if r['checked'] != r['pkts']:
+                        bad.append('wire')
+                    if sc['key'] == 'S10_half_duplex' and (r['peak_blocked'] > r['max_cap'] or not r['stalls'] or r['unacked']):
+                        bad.append('half duplex cap/stall')
+                    if sc['key'] == 'S6_strand' and r['unsold']:
+                        bad.append('stranded quota')
                 if bad:
-                    failures.append('%s %s seed=%d: %s' % (sc['key'], m, s, '; '.join(bad)))
-            print('[run] %s %-17s done (%.1fs)' % (sc['key'], m, time.time() - t_start), file=sys.stderr)
-
-    # negative control: S3 without WAL. The auditor MUST catch it, otherwise the checker is vacuous.
-    s3 = next(sc for sc in SCENARIOS if sc['key'] == 'S3')
-    nowal = [run_one(s3, 'ConservationField', s, nowal=True) for s in seeds]
-    nowal_caught = all(r['viol'] > 0 for r in nowal)
-    if not nowal_caught:
-        failures.append('S3-noWAL negative control NOT detected by auditor (checker vacuous?)')
-
-    out = []
-    P = out.append
-    P('# Conservation Field adversarial experiment (10 seeds per cell; "worst" = worst seed)\n')
-    P('Params: GOSSIP=%dms GAMMA=%.2f DEADBAND=%.2f TAU=%.1fs LOW_RUNWAY=%.2fs PULSE_INT=%dms STALE=%.1fs\n'
-      % (GOSSIP * 1000, GAMMA, DEADBAND, TAU, LOW_RUNWAY, PULSE_INT * 1000, STALE))
-    for sc in SCENARIOS:
-        k = sc['key']
-        P('\n## %s: %s  (Q=%d, RTT=%dms, loss=%d%%, dup=%d%%, reorder=%d%%)\n'
-          % (k, sc['title'], sc['Q'], sc['owd'] * 2000, sc['loss'] * 100, sc['dup'] * 100, sc['reorder'] * 100))
-        P('| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min '
-          '| false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean '
-          '| max pkt B | xfer units mean | pingpong mean/max |')
-        P('|' + '---|' * 15)
-        for m in MECH_ORDER:
-            rs = results[(k, m)]
-            P('| %s | %d | %d | %d | %d | %s / %s | %s / %s | %s / %s | %.1f | %.1f / %.1f | %.1f | %.1f | %d | %.0f | %.1f / %d |' % (
-                m, max(r['over'] for r in rs), max(r['viol'] for r in rs),
-                max(abs(r['leak']) for r in rs), max(r['infl'] for r in rs),
-                f_pct(mean([r['succ'] for r in rs])), f_pct(min(r['succ'] for r in rs)),
-                f_pct(mean([r['frr'] for r in rs])), f_pct(max(r['frr'] for r in rs)),
-                f_pct(mean([r['fill'] for r in rs])), f_pct(min(r['fill'] for r in rs)),
-                mean([r['p50'] for r in rs]), mean([r['p99'] for r in rs]), max(r['p99'] for r in rs),
-                mean([r['kb'] for r in rs]), mean([r['wkb'] for r in rs]), max(r['maxpkt'] for r in rs),
-                mean([r['xu'] for r in rs]), mean([r['pp'] for r in rs]), max(r['pp'] for r in rs)))
-        P('\nPacket bytes by type (mean KB per run / max single packet B):')
-        for m in MECH_ORDER:
-            rs = results[(k, m)]
-            types = sorted(set(t for r in rs for t in r['bytype']))
-            if not types:
-                P('  %-17s : (no packets)' % m)
-                continue
-            P('  %-17s : ' % m + ', '.join('%s=%.1fKB/%dB' % (
-                t, mean([r['bytype'].get(t, 0) / 1024.0 for r in rs]),
-                max(r['maxbytype'].get(t, 0) for r in rs)) for t in types))
-        P('\nScenario-specific:')
-        for m in MECH_ORDER:
-            rs = results[(k, m)]
-            parts = []
-            if sc.get('flip'):
-                parts.append('false-rej in 1s after flip mean/max=%s/%s' % (
-                    f_pct(mean([r['flip1s_frr'] for r in rs])), f_pct(max(r['flip1s_frr'] for r in rs))))
-            if sc.get('part_win'):
-                parts.append('success during partition mean/min=%s/%s' % (
-                    f_pct(mean([r['part_succ'] for r in rs])), f_pct(min(r['part_succ'] for r in rs))))
-                parts.append('success [flip or part start,heal) mean/min=%s/%s' % (
-                    f_pct(mean([r['part_flip_succ'] for r in rs])), f_pct(min(r['part_flip_succ'] for r in rs))))
-                parts.append('success first 1s after heal mean=%s' % f_pct(mean([r['heal1s_succ'] for r in rs])))
-            if sc.get('crash'):
-                modes = sorted(set(r['crash_mode'] for r in rs))
-                parts.append('crash mode=%s at t=%.3f..%.3f' % (
-                    modes, min(r['crashed_at'] for r in rs), max(r['crashed_at'] for r in rs)))
-                parts.append('recv rebuild after restart mean/max=%.1f/%.1fms' % (
-                    mean([r['recov_ms'] for r in rs]), max(r['recov_ms'] for r in rs)))
-                parts.append('orphan grants(leader committed, client told no) mean/max=%.1f/%d' % (
-                    mean([r['orph'] for r in rs]), max(r['orph'] for r in rs)))
-            parts.append('false-rej while remaining>10%%Q mean/max=%s/%s' % (
-                f_pct(mean([r['early_frr'] for r in rs])), f_pct(max(r['early_frr'] for r in rs))))
-            if k != 'S4' and mean([r['l10_n'] for r in rs]) > 0:
-                parts.append('false-rej in last10%% mean=%s (reqs=%.0f)' % (
-                    f_pct(mean([r['l10_frr'] for r in rs])), mean([r['l10_n'] for r in rs])))
-            if k == 'S4':
-                parts.append('last10%%: reqs=%.0f sold=%.0f false-rej mean/max=%s/%s' % (
-                    mean([r['l10_n'] for r in rs]), mean([r['l10_ok'] for r in rs]),
-                    f_pct(mean([r['l10_frr'] for r in rs])), f_pct(max(r['l10_frr'] for r in rs))))
-                parts.append('last5%%: reqs=%.0f sold=%.0f false-rej mean/max=%s/%s' % (
-                    mean([r['l5_n'] for r in rs]), mean([r['l5_ok'] for r in rs]),
-                    f_pct(mean([r['l5_frr'] for r in rs])), f_pct(max(r['l5_frr'] for r in rs))))
-                parts.append('unsold at end mean/max=%.1f/%d' % (
-                    mean([r['unsold'] for r in rs]), max(r['unsold'] for r in rs)))
-                parts.append('last sale t mean=%.2fs' % mean([r['sellout_t'] for r in rs]))
-            if m == 'CentralLock' and not sc.get('crash'):
-                parts.append('orphans max=%d' % max(r['orph'] for r in rs))
-            P('  %-17s : %s' % (m, '; '.join(parts) if parts else '-'))
-
-    P('\n## S3-noWAL negative control (ConservationField, consumed/sent NOT persisted)\n')
-    P('auditor caught violation in %d/%d seeds; violations mean=%.0f; oversell events mean/max=%.1f/%d; '
-      'heal diff mean/max=%.1f/%d; ledger-vs-oracle mean=%.1f' % (
-          sum(1 for r in nowal if r['viol'] > 0), len(nowal), mean([r['viol'] for r in nowal]),
-          mean([r['over'] for r in nowal]), max(r['over'] for r in nowal),
-          mean([r['leak'] for r in nowal]), max(r['leak'] for r in nowal),
-          mean([r['ledger_vs_oracle'] for r in nowal])))
-    P('first violation sample: %s' % nowal[0]['viol_first'][:2])
-
-    P('\n## Hard assertions')
+                    failures.append((sc['key'], name, seed, bad, r['viol_first']))
+        report(sc, results)
+        print('[run] %s done (%.1fs)' % (sc['key'], time.monotonic() - start), file=sys.stderr)
+    print('\n## S3 WAL negative controls (V2, incarnation retained)')
+    for mode in ('consumed', 'sent', 'both'):
+        rows = [run_one(SCENARIOS[3], V2, seed, mode) for seed in range(1, 11)]
+        expected = {'consumed', 'sent'} if mode == 'both' else {mode}
+        caught = sum(r['regressions'] == expected and r['viol'] > 0 for r in rows)
+        negative_checked += sum(r['checked'] for r in rows)
+        if caught != len(rows) or any(r['checked'] != r['pkts'] for r in rows):
+            failures.append(('WAL/wire', mode, caught))
+        print('noWAL-%s  exact regression=%d/%d violations mean/max=%s oversell seeds=%d mean/max=%s '
+              'heal diff mean/max=%s consumed-sold mean=%.1f first=%s' % (
+                  mode, caught, len(rows), summary(rows, 'viol'), sum(r['over'] > 0 for r in rows),
+                  summary(rows, 'over'), summary(rows, 'leak'), aggregate(rows, 'ledger_vs_oracle'), rows[0]['viol_first'][:1]))
+    print('\n## Hard assertions')
+    print('Zero-time wire audited at emission  main=%d negative=%d (extra tests audited separately)' % (checked, negative_checked))
+    print('Main runs=%d  WAL negative runs=30  elapsed=%.1fs' % (main_runs, time.monotonic() - start))
     if failures:
-        P('FAILED (%d):' % len(failures))
-        for f in failures[:50]:
-            P('  ' + f)
-    else:
-        P('ALL PASSED: every main run had 0 oversell, 0 audit violations, heal diff == 0, '
-          'in-flight == 0, ledger == oracle; noWAL control detected in all seeds.')
-    P('\nelapsed %.1fs' % (time.time() - t_start))
-    print('\n'.join(out))
-    if failures:
+        print('FAILED', failures)
         sys.exit(1)
+    print('ALL PASSED  zero oversell, audit violations, leak, residual flight, ledger mismatch or pending requests in main runs.')
 
 
 if __name__ == '__main__':

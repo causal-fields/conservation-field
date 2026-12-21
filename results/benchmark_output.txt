@@ -1,161 +1,307 @@
-# Conservation Field adversarial experiment (10 seeds per cell; "worst" = worst seed)
+# Conservation Field  |  V1 vs V2  |  deterministic seeds starting at 1
+V1 cadence=0.05, damping=0.4, deadband=0.2, EWMA=0.5, low=0.25, pulse=0.025, stale=1 (local s)
+V2 local cadence=0.02 s, regular control=2 steps, probe gap=5 steps, 12 cycles, H_M=64, sigma=0.75, flight factor=2.2, probe fanout<=2
+Wire includes network duplicates. Active=[0,duration), drain=3 s. Both use all client successes.
+PASS wire negative cases 5/5
+PASS crash 4/4  before WAL, after WAL before send, after send before recv, after recv before ack
+PASS reboot snapshot  negative balance compensated before clamp, no PL at A=0
+PASS Q=2 [1,0]  sold=2 unsold=0 DAG transfers=1
+PASS causal trace replay  events=2037 transfers=98 two fresh clock configurations, byte-identical ledgers and transfers
 
-Params: GOSSIP=50ms GAMMA=0.40 DEADBAND=0.20 TAU=0.5s LOW_RUNWAY=0.25s PULSE_INT=25ms STALE=1.0s
+## S1  5 nodes WAN hotspot + instant reversal  (N=5 Q=9500 RTT=40ms loss=3% dup=0% reorder=5% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 95.39%/93.66% | 0.01%/0.02% | 100.00%/100.00% | 0.0/0.0 | 35.7 | 154.6/158.2 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 51.34%/50.20% | 48.66%/49.80% | 53.82%/53.20% | 4387.2/4446.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 95.40%/93.67% | 1.62%/2.16% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 8272.5 | 2028.1 | 1910.1/2154.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 95.40%/93.67% | 0.51%/1.06% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 11120.2 | 331.2 | 69.1/122.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 95.40%/93.67% | 0.53%/1.13% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 6816.9 | 1754.4 | 45.1/81.0 |
 
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 820618.8 | 14969.1 | 86.39 | 1.58 | 13947.2 | 63 | HB=51422.8/56, HBA=56113.9/63, REQ=381772.8/63, RESP=346278.4/59 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 815584.0 | 96408.0 | 85.85 | 10.15 | 11228.1 | 83 | ST=911992.0/83 |
+| ConservationFieldV1 | 811924.1 | 107458.0 | 85.47 | 11.31 | 10092.0 | 97 | PL=51098.9/96, ST=868283.2/97 |
+| ConservationFieldV2 | 1202207.1 | 119478.3 | 126.55 | 12.58 | 11791.8 | 139 | PL=5021.2/101, ST=1316664.2/139 |
 
-## S1: 5 nodes WAN hotspot + instant reversal  (Q=9500, RTT=40ms, loss=3%, dup=0%, reorder=5%)
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=0.01%/0.02%, FR last10%=0.02%/0.10%, FR last5%=0.02%/0.21%, last5% seeds=10, orphan grants=1.4/3.0, FR flip+1s=0.08%/0.22%
+  StaticEscrow  FR >10%=48.66%/49.80%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, FR flip+1s=3.69%/4.47%
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=14.44%/18.38%, FR last5%=25.16%/31.06%, last5% seeds=10, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%
+  ConservationFieldV1  FR >10%=0.00%/0.00%, FR last10%=4.99%/9.95%, FR last5%=8.18%/13.64%, last5% seeds=10, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=5.17%/10.46%, FR last5%=9.74%/18.94%, last5% seeds=10, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%, DAG sends=0.2/1.0
 
-| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| CentralLock | 0 | 0 | 0 | 0 | 95.39% / 93.66% | 0.01% / 0.02% | 100.00% / 100.00% | 35.7 | 154.6 / 158.2 | 816.0 | 816.0 | 63 | 0 | 0.0 / 0 |
-| StaticEscrow | 0 | 0 | 0 | 0 | 51.34% / 50.20% | 48.66% / 49.80% | 53.82% / 53.20% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
-| NaiveTransfer | 0 | 0 | 0 | 0 | 95.40% / 93.67% | 1.62% / 2.16% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 890.6 | 890.6 | 83 | 8272 | 1910.1 / 2154 |
-| ConservationField | 0 | 0 | 0 | 0 | 95.40% / 93.67% | 0.51% / 1.06% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 897.8 | 897.8 | 97 | 11120 | 69.1 / 122 |
+## S2  2 nodes connected -> hard partition -> heal  (N=2 Q=5000 RTT=40ms loss=0% dup=0% reorder=0% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 61.47%/60.66% | 38.53%/39.34% | 48.90%/47.26% | 2554.8/2637.0 | 18.5 | 699.9/706.7 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 79.53%/77.40% | 1023.3/1130.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 79.53%/77.40% | 1023.3/1130.0 | 0.0 | 0.0/0.0 | 727.4 | 224.6 | 7.3/19.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 94.58%/87.56% | 5.42%/12.44% | 75.21%/70.84% | 1239.5/1458.0 | 0.0 | 0.0/0.0 | 3742.4 | 19.9 | 0.0/0.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 79.53%/77.40% | 1023.3/1130.0 | 0.0 | 0.0/0.0 | 1176.9 | 286.5 | 125.8/230.0 |
 
-Packet bytes by type (mean KB per run / max single packet B):
-  CentralLock       : HB=50.2KB/56B, HBA=54.8KB/63B, REQ=372.8KB/63B, RESP=338.2KB/59B
-  StaticEscrow      : (no packets)
-  NaiveTransfer     : ST=890.6KB/83B
-  ConservationField : PL=49.9KB/96B, ST=847.9KB/97B
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 312530.2 | 3796.2 | 127.85 | 1.55 | 5211.4 | 63 | HB=12822.8/56, HBA=9329.8/63, REQ=222011.3/62, RESP=72162.5/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 82988.7 | 9840.0 | 20.87 | 2.48 | 1144.6 | 83 | ST=92828.7/83 |
+| ConservationFieldV1 | 80561.0 | 11210.2 | 21.45 | 2.98 | 991.0 | 96 | PL=4612.5/93, ST=87158.7/96 |
+| ConservationFieldV2 | 157690.7 | 13572.6 | 39.65 | 3.41 | 1653.7 | 114 | ST=171263.3/114 |
 
-Scenario-specific:
-  CentralLock       : false-rej in 1s after flip mean/max=0.08%/0.22%; false-rej while remaining>10%Q mean/max=0.01%/0.02%; false-rej in last10% mean=0.02% (reqs=949); orphans max=3
-  StaticEscrow      : false-rej in 1s after flip mean/max=3.69%/4.47%; false-rej while remaining>10%Q mean/max=48.66%/49.80%
-  NaiveTransfer     : false-rej in 1s after flip mean/max=0.00%/0.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=14.44% (reqs=1111)
-  ConservationField : false-rej in 1s after flip mean/max=0.00%/0.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=4.99% (reqs=1000)
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=38.53%/39.34%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.9/3.0, FR flip+1s=100.00%/100.00%, partition success mean/min=2.98%/2.25%, post-flip partition success mean/min=5.92%/4.41%, heal+1s success mean/min=100.00%/100.00%
+  StaticEscrow  FR >10%=0.00%/0.00%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%
+  ConservationFieldV1  FR >10%=5.42%/12.44%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, FR flip+1s=0.83%/8.30%, partition success mean/min=86.98%/70.09%, post-flip partition success mean/min=74.27%/42.22%, heal+1s success mean/min=95.04%/93.47%
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%, DAG sends=0.0/0.0
 
-## S2: 2 nodes connected -> hard partition -> heal  (Q=5000, RTT=40ms, loss=0%, dup=0%, reorder=0%)
+## S2b  2 nodes partition, hotspot NOT flipped (control for S2)  (N=2 Q=4000 RTT=40ms loss=0% dup=0% reorder=0% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 60.60%/59.63% | 39.40%/40.37% | 60.26%/58.25% | 1589.5/1670.0 | 0.0 | 699.9/706.7 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 70.37%/68.90% | 29.63%/31.10% | 69.95%/68.12% | 1201.8/1275.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.54%/98.47% | 0.15%/0.54% | 98.95%/96.75% | 41.9/130.0 | 0.0 | 0.0/0.0 | 1182.2 | 224.3 | 0.0/0.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 99.52%/98.47% | 0.08%/0.22% | 98.94%/96.75% | 42.6/130.0 | 0.0 | 0.0/0.0 | 1505.0 | 14.1 | 0.5/5.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 99.54%/98.47% | 0.03%/0.17% | 98.95%/96.75% | 41.9/130.0 | 0.0 | 0.0/0.0 | 1299.6 | 262.6 | 83.1/194.0 |
 
-| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| CentralLock | 0 | 0 | 0 | 0 | 61.47% / 60.66% | 38.53% / 39.34% | 48.90% / 47.26% | 18.5 | 699.9 / 706.7 | 308.9 | 308.9 | 63 | 0 | 0.0 / 0 |
-| StaticEscrow | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 79.53% / 77.40% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
-| NaiveTransfer | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 79.53% / 77.40% | 0.0 | 0.0 / 0.0 | 90.7 | 90.7 | 83 | 727 | 7.3 / 19 |
-| ConservationField | 0 | 0 | 0 | 0 | 94.58% / 87.56% | 5.42% / 12.44% | 75.21% / 70.84% | 0.0 | 0.0 / 0.0 | 89.6 | 89.6 | 96 | 3742 | 0.0 / 0 |
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 135607.6 | 3633.8 | 56.27 | 1.51 | 2306.3 | 63 | HB=12822.8/56, HBA=9329.8/63, REQ=88878.7/62, RESP=28210.1/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 82304.6 | 9540.0 | 20.80 | 2.41 | 1144.3 | 81 | ST=91844.6/81 |
+| ConservationFieldV1 | 76691.6 | 10819.5 | 19.38 | 2.73 | 953.4 | 95 | PL=1765.3/93, ST=85745.8/95 |
+| ConservationFieldV2 | 145774.1 | 13198.0 | 36.82 | 3.33 | 1545.3 | 115 | PL=390.7/100, ST=158581.4/115 |
 
-Packet bytes by type (mean KB per run / max single packet B):
-  CentralLock       : HB=12.5KB/56B, HBA=9.1KB/63B, REQ=216.8KB/62B, RESP=70.5KB/58B
-  StaticEscrow      : (no packets)
-  NaiveTransfer     : ST=90.7KB/83B
-  ConservationField : PL=4.5KB/93B, ST=85.1KB/96B
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=39.40%/40.37%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.9/3.0, partition success mean/min=0.79%/0.57%, post-flip partition success mean/min=0.79%/0.57%, heal+1s success mean/min=100.00%/100.00%
+  StaticEscrow  FR >10%=29.63%/31.10%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, partition success mean/min=86.45%/82.66%, post-flip partition success mean/min=86.45%/82.66%, heal+1s success mean/min=19.69%/15.43%
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=1.46%/5.21%, FR last5%=2.82%/9.91%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%
+  ConservationFieldV1  FR >10%=0.00%/0.00%, FR last10%=0.77%/2.20%, FR last5%=1.55%/4.31%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=0.27%/1.72%, FR last5%=0.54%/3.38%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%, DAG sends=0.0/0.0
 
-Scenario-specific:
-  CentralLock       : false-rej in 1s after flip mean/max=100.00%/100.00%; success during partition mean/min=2.98%/2.25%; success [flip or part start,heal) mean/min=5.92%/4.41%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=38.53%/39.34%; orphans max=3
-  StaticEscrow      : false-rej in 1s after flip mean/max=0.00%/0.00%; success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%
-  NaiveTransfer     : false-rej in 1s after flip mean/max=0.00%/0.00%; success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%
-  ConservationField : false-rej in 1s after flip mean/max=0.83%/8.30%; success during partition mean/min=86.98%/70.09%; success [flip or part start,heal) mean/min=74.27%/42.22%; success first 1s after heal mean=95.04%; false-rej while remaining>10%Q mean/max=5.42%/12.44%
+## S3  5 nodes 15% loss/10% dup/reorder + node1 crash, WAL restart  (N=5 Q=6000 RTT=40ms loss=15% dup=10% reorder=10% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 88.49%/87.02% | 1.40%/1.51% | 100.00%/100.00% | 0.0/0.0 | 39.3 | 593.0/739.8 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 78.32%/77.05% | 21.68%/22.95% | 87.59%/86.48% | 744.6/811.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 89.42%/87.92% | 1.31%/2.44% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 2801.0 | 1130.6 | 823.8/898.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 89.42%/87.92% | 0.60%/1.04% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 3561.0 | 155.8 | 15.2/25.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 89.42%/87.92% | 0.88%/1.40% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 3938.6 | 1211.2 | 696.4/931.0 |
 
-## S2b: 2 nodes partition, hotspot NOT flipped (control for S2)  (Q=4000, RTT=40ms, loss=0%, dup=0%, reorder=0%)
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 872865.0 | 17599.4 | 147.02 | 2.96 | 13525.4 | 63 | HB=40435.2/56, HBA=41082.2/63, REQ=387460.7/62, RESP=339798.9/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 614363.3 | 106473.6 | 102.39 | 17.75 | 8169.6 | 83 | ST=655425.9/83 |
+| ConservationFieldV1 | 682974.4 | 117939.2 | 113.83 | 19.66 | 8076.8 | 94 | PL=80186.0/93, ST=648059.2/94 |
+| ConservationFieldV2 | 965136.3 | 111267.6 | 160.86 | 18.54 | 8935.9 | 139 | PL=11399.7/101, ST=967549.5/139 |
 
-| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| CentralLock | 0 | 0 | 0 | 0 | 60.60% / 59.63% | 39.40% / 40.37% | 60.26% / 58.25% | 0.0 | 699.9 / 706.7 | 136.0 | 136.0 | 63 | 0 | 0.0 / 0 |
-| StaticEscrow | 0 | 0 | 0 | 0 | 70.37% / 68.90% | 29.63% / 31.10% | 69.95% / 68.12% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
-| NaiveTransfer | 0 | 0 | 0 | 0 | 99.54% / 98.47% | 0.15% / 0.54% | 98.95% / 96.75% | 0.0 | 0.0 / 0.0 | 89.7 | 89.7 | 81 | 1182 | 0.0 / 0 |
-| ConservationField | 0 | 0 | 0 | 0 | 99.52% / 98.47% | 0.08% / 0.22% | 98.94% / 96.75% | 0.0 | 0.0 / 0.0 | 85.5 | 85.5 | 95 | 1505 | 0.5 / 5 |
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=1.69%/1.82%, FR last10%=0.42%/0.68%, FR last5%=0.00%/0.00%, last5% seeds=10, orphan grants=62.7/72.0, modes=['scheduled'] crash range=5.000..5.000 rebuild ms=0.0/0.0
+  StaticEscrow  FR >10%=21.68%/22.95%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, modes=['scheduled'] crash range=5.000..5.000 rebuild ms=0.0/0.0, pre-crash consumed min=744 reset balance min=390
+  NaiveTransfer  FR >10%=0.38%/0.48%, FR last10%=9.76%/18.70%, FR last5%=17.44%/31.51%, last5% seeds=10, orphan grants=0.0/0.0, modes=['mid-transfer(after WAL, before send)'] crash range=5.007..5.100 rebuild ms=59.4/106.1, pre-crash consumed min=746 reset balance min=302
+  ConservationFieldV1  FR >10%=0.38%/0.48%, FR last10%=3.18%/6.83%, FR last5%=6.03%/12.79%, last5% seeds=10, orphan grants=0.0/0.0, modes=['mid-transfer(after WAL, before send)'] crash range=5.060..5.173 rebuild ms=67.5/102.8, pre-crash consumed min=746 reset balance min=86
+  ConservationFieldV2  FR >10%=0.40%/0.57%, FR last10%=5.82%/11.50%, FR last5%=10.86%/20.63%, last5% seeds=10, orphan grants=0.0/0.0, modes=['mid-transfer(after WAL, before send)'] crash range=5.024..5.582 rebuild ms=78.7/144.9, pre-crash consumed min=745 reset balance min=213, DAG sends=0.4/1.0
 
-Packet bytes by type (mean KB per run / max single packet B):
-  CentralLock       : HB=12.5KB/56B, HBA=9.1KB/63B, REQ=86.8KB/62B, RESP=27.5KB/58B
-  StaticEscrow      : (no packets)
-  NaiveTransfer     : ST=89.7KB/81B
-  ConservationField : PL=1.7KB/93B, ST=83.7KB/95B
+## S4  Drain 10000 -> 0 with 12000 demand  (N=5 Q=10000 RTT=40ms loss=3% dup=0% reorder=3% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 83.32%/83.32% | 0.02%/0.03% | 100.00%/100.00% | 0.0/0.0 | 39.1 | 152.3/154.3 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 83.33%/83.33% | 9.49%/11.69% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 83.33%/83.33% | 0.29%/0.40% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 2991.4 | 1453.9 | 783.3/940.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 83.33%/83.33% | 0.15%/0.24% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 5042.0 | 170.4 | 7.7/13.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 83.33%/83.33% | 0.25%/0.36% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 3306.0 | 1139.0 | 213.5/568.0 |
 
-Scenario-specific:
-  CentralLock       : success during partition mean/min=0.79%/0.57%; success [flip or part start,heal) mean/min=0.79%/0.57%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=39.40%/40.37%; orphans max=3
-  StaticEscrow      : success during partition mean/min=86.45%/82.66%; success [flip or part start,heal) mean/min=86.45%/82.66%; success first 1s after heal mean=19.69%; false-rej while remaining>10%Q mean/max=29.63%/31.10%
-  NaiveTransfer     : success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=1.46% (reqs=364)
-  ConservationField : success during partition mean/min=100.00%/100.00%; success [flip or part start,heal) mean/min=100.00%/100.00%; success first 1s after heal mean=100.00%; false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.77% (reqs=360)
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 1281205.6 | 15477.9 | 128.14 | 1.55 | 21573.2 | 64 | HB=51686.0/57, HBA=56330.7/64, REQ=623071.8/63, RESP=565595.0/59 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 763262.5 | 96396.0 | 76.33 | 9.64 | 10653.9 | 83 | ST=859658.5/83 |
+| ConservationFieldV1 | 933600.8 | 107254.0 | 93.36 | 10.73 | 11436.8 | 95 | PL=187801.3/94, ST=853053.5/95 |
+| ConservationFieldV2 | 1075729.5 | 125461.0 | 107.57 | 12.55 | 10425.5 | 138 | PL=11882.7/101, ST=1189307.8/138 |
 
-## S3: 5 nodes 15% loss/10% dup/reorder + node1 crash, WAL restart  (Q=6000, RTT=40ms, loss=15%, dup=10%, reorder=10%)
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=0.02%/0.03%, FR last10%=0.02%/0.10%, FR last5%=0.00%/0.00%, last5% seeds=10, orphan grants=1.2/2.0, last5% requests/sales mean=499.8/487.0 last commit s=16.70
+  StaticEscrow  FR >10%=3.82%/4.91%, FR last10%=43.23%/51.41%, FR last5%=58.02%/65.23%, last5% seeds=10, orphan grants=0.0/0.0, last5% requests/sales mean=1218.0/500.0 last commit s=18.57
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=3.30%/4.58%, FR last5%=6.38%/8.76%, last5% seeds=10, orphan grants=0.0/0.0, last5% requests/sales mean=534.3/500.0 last commit s=16.74
+  ConservationFieldV1  FR >10%=0.00%/0.00%, FR last10%=1.75%/2.82%, FR last5%=3.43%/5.48%, last5% seeds=10, orphan grants=0.0/0.0, last5% requests/sales mean=517.9/500.0 last commit s=16.71
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=2.93%/4.12%, FR last5%=5.69%/7.92%, last5% seeds=10, orphan grants=0.0/0.0, last5% requests/sales mean=530.3/500.0 last commit s=16.73, DAG sends=0.0/0.0
 
-| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| CentralLock | 0 | 0 | 0 | 0 | 88.49% / 87.02% | 1.40% / 1.51% | 100.00% / 100.00% | 39.3 | 593.0 / 739.8 | 789.8 | 869.6 | 63 | 0 | 0.0 / 0 |
-| StaticEscrow | 0 | 0 | 0 | 0 | 78.32% / 77.05% | 21.68% / 22.95% | 87.59% / 86.48% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
-| NaiveTransfer | 0 | 0 | 0 | 0 | 89.42% / 87.92% | 1.31% / 2.44% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 640.1 | 703.9 | 83 | 2801 | 823.8 / 898 |
-| ConservationField | 0 | 0 | 0 | 0 | 89.42% / 87.92% | 0.60% / 1.04% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 711.2 | 782.1 | 94 | 3561 | 15.2 / 25 |
+## S5  RTT 20ms -> 200ms spike (t in [5,12))  (N=5 Q=8000 RTT=20ms loss=1% dup=0% reorder=0% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 99.99%/99.99% | 0.01%/0.01% | 89.47%/88.10% | 842.6/952.0 | 19.0 | 229.7/230.9 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 74.43%/73.13% | 25.57%/26.87% | 66.59%/65.60% | 2673.0/2752.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 89.47%/88.10% | 842.6/952.0 | 0.0 | 0.0/0.0 | 5020.4 | 2120.3 | 2022.2/2180.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 89.47%/88.10% | 842.6/952.0 | 0.0 | 0.0/0.0 | 4350.0 | 129.6 | 17.5/32.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 100.00%/100.00% | 0.00%/0.00% | 89.47%/88.10% | 842.6/952.0 | 0.0 | 0.0/0.0 | 3381.9 | 1643.7 | 383.9/902.0 |
 
-Packet bytes by type (mean KB per run / max single packet B):
-  CentralLock       : HB=39.5KB/56B, HBA=40.1KB/63B, REQ=378.4KB/62B, RESP=331.8KB/58B
-  StaticEscrow      : (no packets)
-  NaiveTransfer     : ST=640.1KB/83B
-  ConservationField : PL=78.3KB/93B, ST=632.9KB/94B
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 999736.2 | 14065.6 | 139.70 | 1.97 | 16935.2 | 63 | HB=46921.2/56, HBA=52216.1/63, REQ=474823.3/62, RESP=439841.2/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 758561.1 | 98688.0 | 106.00 | 13.79 | 10520.3 | 83 | ST=857249.1/83 |
+| ConservationFieldV1 | 669584.0 | 108624.4 | 93.56 | 15.18 | 8529.6 | 95 | ST=778208.4/95 |
+| ConservationFieldV2 | 1013520.3 | 137568.9 | 141.63 | 19.22 | 10282.7 | 139 | ST=1151089.2/139 |
 
-Scenario-specific:
-  CentralLock       : crash mode=['scheduled'] at t=5.000..5.000; recv rebuild after restart mean/max=0.0/0.0ms; orphan grants(leader committed, client told no) mean/max=62.7/72; false-rej while remaining>10%Q mean/max=1.69%/1.82%; false-rej in last10% mean=0.42% (reqs=602)
-  StaticEscrow      : crash mode=['scheduled'] at t=5.000..5.000; recv rebuild after restart mean/max=0.0/0.0ms; orphan grants(leader committed, client told no) mean/max=0.0/0; false-rej while remaining>10%Q mean/max=21.68%/22.95%
-  NaiveTransfer     : crash mode=['mid-transfer(after WAL, before send)'] at t=5.007..5.100; recv rebuild after restart mean/max=59.4/106.1ms; orphan grants(leader committed, client told no) mean/max=0.0/0; false-rej while remaining>10%Q mean/max=0.38%/0.48%; false-rej in last10% mean=9.76% (reqs=667)
-  ConservationField : crash mode=['mid-transfer(after WAL, before send)'] at t=5.060..5.173; recv rebuild after restart mean/max=67.5/102.8ms; orphan grants(leader committed, client told no) mean/max=0.0/0; false-rej while remaining>10%Q mean/max=0.38%/0.48%; false-rej in last10% mean=3.18% (reqs=620)
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=0.01%/0.01%, FR last10%=0.00%/0.00%, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.4/1.0
+  StaticEscrow  FR >10%=25.57%/26.87%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=0.00%/0.00%, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0
+  ConservationFieldV1  FR >10%=0.00%/0.00%, FR last10%=0.00%/0.00%, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=0.00%/0.00%, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, DAG sends=0.0/0.0
 
-## S4: Drain 10000 -> 0 with 12000 demand  (Q=10000, RTT=40ms, loss=3%, dup=0%, reorder=3%)
+## S5b  Same RTT spike, tight supply (Q=7300 vs ~7200 demand)  (N=5 Q=7300 RTT=20ms loss=1% dup=0% reorder=0% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 99.99%/99.99% | 0.01%/0.01% | 98.05%/96.55% | 142.6/252.0 | 19.0 | 229.7/230.9 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 70.52%/69.29% | 29.48%/30.71% | 69.14%/68.05% | 2253.0/2332.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.99%/99.89% | 0.01%/0.11% | 98.04%/96.55% | 143.4/252.0 | 0.0 | 0.0/0.0 | 5020.2 | 2120.4 | 2022.3/2180.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 100.00%/99.97% | 0.00%/0.03% | 98.04%/96.55% | 142.8/252.0 | 0.0 | 0.0/0.0 | 3920.5 | 144.7 | 19.7/38.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 100.00%/99.97% | 0.00%/0.03% | 98.04%/96.55% | 142.8/252.0 | 0.0 | 0.0/0.0 | 2863.2 | 1513.2 | 240.5/460.0 |
 
-| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| CentralLock | 0 | 0 | 0 | 0 | 83.32% / 83.32% | 0.02% / 0.03% | 100.00% / 100.00% | 39.1 | 152.3 / 154.3 | 1266.3 | 1266.3 | 64 | 0 | 0.0 / 0 |
-| StaticEscrow | 0 | 0 | 0 | 0 | 83.33% / 83.33% | 9.49% / 11.69% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
-| NaiveTransfer | 0 | 0 | 0 | 0 | 83.33% / 83.33% | 0.29% / 0.40% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 839.5 | 839.5 | 83 | 2991 | 783.3 / 940 |
-| ConservationField | 0 | 0 | 0 | 0 | 83.33% / 83.33% | 0.15% / 0.24% | 100.00% / 100.00% | 0.0 | 0.0 / 0.0 | 1016.5 | 1016.5 | 95 | 5042 | 7.7 / 13 |
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 999736.2 | 14065.6 | 139.70 | 1.97 | 16935.2 | 63 | HB=46921.2/56, HBA=52216.1/63, REQ=474823.3/62, RESP=439841.2/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 757196.2 | 97368.0 | 105.82 | 13.61 | 10520.4 | 83 | ST=854564.2/83 |
+| ConservationFieldV1 | 672803.6 | 107604.4 | 94.01 | 15.04 | 8579.1 | 95 | PL=3117.1/93, ST=777290.9/95 |
+| ConservationFieldV2 | 986058.3 | 133579.2 | 137.82 | 18.67 | 10006.9 | 138 | PL=673.5/100, ST=1118964.0/138 |
 
-Packet bytes by type (mean KB per run / max single packet B):
-  CentralLock       : HB=50.5KB/57B, HBA=55.0KB/64B, REQ=608.5KB/63B, RESP=552.3KB/59B
-  StaticEscrow      : (no packets)
-  NaiveTransfer     : ST=839.5KB/83B
-  ConservationField : PL=183.4KB/94B, ST=833.1KB/95B
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=0.01%/0.02%, FR last10%=0.00%/0.00%, FR last5%=0.00%/0.00%, last5% seeds=10, orphan grants=0.4/1.0
+  StaticEscrow  FR >10%=29.48%/30.71%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=0.11%/1.11%, FR last5%=0.22%/2.25%, last5% seeds=10, orphan grants=0.0/0.0
+  ConservationFieldV1  FR >10%=0.00%/0.00%, FR last10%=0.03%/0.28%, FR last5%=0.06%/0.56%, last5% seeds=10, orphan grants=0.0/0.0
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=0.03%/0.28%, FR last5%=0.06%/0.56%, last5% seeds=10, orphan grants=0.0/0.0, DAG sends=0.0/0.0
 
-Scenario-specific:
-  CentralLock       : false-rej while remaining>10%Q mean/max=0.02%/0.03%; last10%: reqs=999 sold=986 false-rej mean/max=0.02%/0.10%; last5%: reqs=500 sold=487 false-rej mean/max=0.00%/0.00%; unsold at end mean/max=0.0/0; last sale t mean=16.70s; orphans max=2
-  StaticEscrow      : false-rej while remaining>10%Q mean/max=3.82%/4.91%; last10%: reqs=1781 sold=1000 false-rej mean/max=43.23%/51.41%; last5%: reqs=1218 sold=500 false-rej mean/max=58.02%/65.23%; unsold at end mean/max=0.0/0; last sale t mean=18.57s
-  NaiveTransfer     : false-rej while remaining>10%Q mean/max=0.00%/0.00%; last10%: reqs=1034 sold=1000 false-rej mean/max=3.30%/4.58%; last5%: reqs=534 sold=500 false-rej mean/max=6.38%/8.76%; unsold at end mean/max=0.0/0; last sale t mean=16.74s
-  ConservationField : false-rej while remaining>10%Q mean/max=0.00%/0.00%; last10%: reqs=1018 sold=1000 false-rej mean/max=1.75%/2.82%; last5%: reqs=518 sold=500 false-rej mean/max=3.43%/5.48%; unsold at end mean/max=0.0/0; last sale t mean=16.71s
+## S6_strand  Cold nodes stop completely, node 0 takes all demand  (N=5 Q=1000 RTT=40ms loss=3% dup=0% reorder=5% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 66.67%/66.67% | 0.00%/0.00% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 137.8/152.3 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 39.84%/38.53% | 60.16%/61.47% | 59.76%/57.80% | 402.4/422.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 66.40%/66.40% | 33.60%/33.60% | 99.60%/99.60% | 4.0/4.0 | 0.0 | 0.0/0.0 | 818.1 | 553.0 | 492.8/547.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 66.40%/66.40% | 33.60%/33.60% | 99.60%/99.60% | 4.0/4.0 | 0.0 | 0.0/0.0 | 1350.2 | 282.0 | 124.9/165.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 66.67%/66.67% | 0.55%/0.80% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 767.4 | 547.7 | 155.8/407.0 |
 
-## S5: RTT 20ms -> 200ms spike (t in [5,12))  (Q=8000, RTT=20ms, loss=1%, dup=0%, reorder=0%)
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 118557.1 | 14065.8 | 118.56 | 14.07 | 2255.3 | 63 | HB=40086.8/56, HBA=43525.0/63, REQ=25714.4/61, RESP=23296.7/57 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 515121.5 | 95148.0 | 517.19 | 95.53 | 7753.0 | 80 | ST=610269.5/80 |
+| ConservationFieldV1 | 604233.4 | 103295.6 | 606.66 | 103.71 | 8084.8 | 93 | PL=54536.3/92, ST=652992.7/93 |
+| ConservationFieldV2 | 707683.4 | 119612.9 | 707.68 | 119.61 | 7411.7 | 132 | PL=871.3/98, ST=826425.0/132 |
 
-| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| CentralLock | 0 | 0 | 0 | 0 | 99.99% / 99.99% | 0.01% / 0.01% | 89.47% / 88.10% | 19.0 | 229.7 / 230.9 | 990.0 | 990.0 | 63 | 0 | 0.0 / 0 |
-| StaticEscrow | 0 | 0 | 0 | 0 | 74.43% / 73.13% | 25.57% / 26.87% | 66.59% / 65.60% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
-| NaiveTransfer | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 89.47% / 88.10% | 0.0 | 0.0 / 0.0 | 837.2 | 837.2 | 83 | 5020 | 2022.2 / 2180 |
-| ConservationField | 0 | 0 | 0 | 0 | 100.00% / 100.00% | 0.00% / 0.00% | 89.47% / 88.10% | 0.0 | 0.0 / 0.0 | 760.0 | 760.0 | 95 | 4350 | 17.5 / 32 |
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=0.00%/0.00%, FR last10%=0.00%/0.00%, FR last5%=0.00%/0.00%, last5% seeds=10, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%
+  StaticEscrow  FR >10%=60.16%/61.47%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, FR flip+1s=2.21%/10.68%
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=84.00%/84.00%, FR last5%=91.63%/91.64%, last5% seeds=10, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%
+  ConservationFieldV1  FR >10%=0.00%/0.00%, FR last10%=84.00%/84.00%, FR last5%=91.64%/91.64%, last5% seeds=10, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=7.54%/10.71%, FR last5%=13.96%/19.35%, last5% seeds=10, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%, DAG sends=4.0/4.0
 
-Packet bytes by type (mean KB per run / max single packet B):
-  CentralLock       : HB=45.8KB/56B, HBA=51.0KB/63B, REQ=463.7KB/62B, RESP=429.5KB/58B
-  StaticEscrow      : (no packets)
-  NaiveTransfer     : ST=837.2KB/83B
-  ConservationField : ST=760.0KB/95B
+## S7_N20  20-node WAN hotspot flip  (N=20 Q=2800 RTT=40ms loss=3% dup=0% reorder=5% seeds=5)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 93.62%/91.74% | 0.01%/0.03% | 100.00%/100.00% | 0.0/0.0 | 36.1 | 156.3/161.3 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 27.85%/26.81% | 72.15%/73.19% | 29.74%/29.14% | 1967.4/1984.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 92.51%/91.51% | 7.49%/8.49% | 98.81%/98.07% | 33.2/54.0 | 0.0 | 0.0/0.0 | 19844.6 | 11406.8 | 11113.2/12260.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 93.58%/91.68% | 6.29%/8.32% | 99.95%/99.93% | 1.4/2.0 | 0.0 | 0.0/0.0 | 5810.6 | 3036.8 | 1829.6/2253.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 93.39%/91.71% | 6.61%/8.29% | 99.74%/99.50% | 7.2/14.0 | 0.0 | 0.0/0.0 | 2734.2 | 1495.2 | 62.2/74.0 |
 
-Scenario-specific:
-  CentralLock       : false-rej while remaining>10%Q mean/max=0.01%/0.01%; false-rej in last10% mean=0.00% (reqs=10); orphans max=1
-  StaticEscrow      : false-rej while remaining>10%Q mean/max=25.57%/26.87%
-  NaiveTransfer     : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.00% (reqs=12)
-  ConservationField : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.00% (reqs=12)
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 357263.6 | 68055.0 | 127.60 | 24.31 | 7100.6 | 64 | HB=96364.2/56, HBA=105010.0/64, REQ=118206.2/63, RESP=105738.2/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 4548258.8 | 1819628.2 | 1643.99 | 657.70 | 79806.8 | 83 | ST=6367887.0/83 |
+| ConservationFieldV1 | 4418326.2 | 1964403.6 | 1578.76 | 701.92 | 73523.0 | 95 | PL=183132.0/95, ST=6199597.8/95 |
+| ConservationFieldV2 | 2044952.8 | 862279.2 | 732.23 | 308.75 | 26077.8 | 136 | PL=21977.4/102, ST=2885254.6/136 |
 
-## S5b: Same RTT spike, tight supply (Q=7300 vs ~7200 demand)  (Q=7300, RTT=20ms, loss=1%, dup=0%, reorder=0%)
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=0.01%/0.04%, FR last10%=0.00%/0.00%, FR last5%=0.00%/0.00%, last5% seeds=5, orphan grants=0.2/1.0, FR flip+1s=0.00%/0.00%
+  StaticEscrow  FR >10%=72.15%/73.19%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, FR flip+1s=55.87%/57.42%
+  NaiveTransfer  FR >10%=1.45%/1.79%, FR last10%=42.73%/46.58%, FR last5%=53.93%/57.86%, last5% seeds=5, orphan grants=0.0/0.0, FR flip+1s=0.00%/0.00%
+  ConservationFieldV1  FR >10%=1.08%/1.83%, FR last10%=36.00%/44.62%, FR last5%=52.34%/61.24%, last5% seeds=5, orphan grants=0.0/0.0, FR flip+1s=5.53%/9.06%
+  ConservationFieldV2  FR >10%=2.58%/3.93%, FR last10%=31.91%/39.87%, FR last5%=48.77%/57.10%, last5% seeds=5, orphan grants=0.0/0.0, FR flip+1s=1.06%/3.85%, DAG sends=5.8/13.0
 
-| mech | oversell(max) | violations(max) | heal diff(max abs) | inflight left(max) | success mean/min | false-rej mean/max | sold/Q mean/min | P50 ms | P99 ms mean/max | tx KB mean | wire KB mean | max pkt B | xfer units mean | pingpong mean/max |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| CentralLock | 0 | 0 | 0 | 0 | 99.99% / 99.99% | 0.01% / 0.01% | 98.05% / 96.55% | 19.0 | 229.7 / 230.9 | 990.0 | 990.0 | 63 | 0 | 0.0 / 0 |
-| StaticEscrow | 0 | 0 | 0 | 0 | 70.52% / 69.29% | 29.48% / 30.71% | 69.14% / 68.05% | 0.0 | 0.0 / 0.0 | 0.0 | 0.0 | 0 | 0 | 0.0 / 0 |
-| NaiveTransfer | 0 | 0 | 0 | 0 | 99.99% / 99.89% | 0.01% / 0.11% | 98.04% / 96.55% | 0.0 | 0.0 / 0.0 | 834.5 | 834.5 | 83 | 5020 | 2022.3 / 2180 |
-| ConservationField | 0 | 0 | 0 | 0 | 100.00% / 99.97% | 0.00% / 0.03% | 98.04% / 96.55% | 0.0 | 0.0 / 0.0 | 762.1 | 762.1 | 95 | 3920 | 19.7 / 38 |
+## S8_crash_importer  Incoming transfer to a hot net importer, WAL restart  (N=5 Q=6000 RTT=40ms loss=3% dup=0% reorder=5% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 89.40%/87.91% | 3.09%/3.58% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 156.1/160.6 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 52.95%/51.98% | 47.05%/48.02% | 59.22%/58.30% | 2446.7/2502.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 89.42%/87.92% | 4.79%/6.00% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 10061.7 | 1520.6 | 1391.8/1606.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 89.42%/87.92% | 3.37%/4.14% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 4105.1 | 231.0 | 89.3/113.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 89.42%/87.92% | 3.87%/4.66% | 100.00%/100.00% | 0.0/0.0 | 0.0 | 0.0/0.0 | 2767.1 | 1015.5 | 17.6/110.0 |
 
-Packet bytes by type (mean KB per run / max single packet B):
-  CentralLock       : HB=45.8KB/56B, HBA=51.0KB/63B, REQ=463.7KB/62B, RESP=429.5KB/58B
-  StaticEscrow      : (no packets)
-  NaiveTransfer     : ST=834.5KB/83B
-  ConservationField : PL=3.0KB/93B, ST=759.1KB/95B
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 365741.5 | 14120.0 | 60.97 | 2.35 | 6360.0 | 63 | HB=39316.8/56, HBA=42691.7/63, REQ=158427.6/62, RESP=139425.4/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 603270.9 | 97188.0 | 100.55 | 16.20 | 8680.6 | 85 | ST=700458.9/85 |
+| ConservationFieldV1 | 603013.0 | 105917.6 | 100.50 | 17.65 | 7889.8 | 94 | PL=44862.0/94, ST=664068.6/94 |
+| ConservationFieldV2 | 810685.0 | 117667.5 | 135.11 | 19.61 | 8302.4 | 136 | PL=5232.0/99, ST=923120.5/136 |
 
-Scenario-specific:
-  CentralLock       : false-rej while remaining>10%Q mean/max=0.01%/0.02%; false-rej in last10% mean=0.00% (reqs=584); orphans max=1
-  StaticEscrow      : false-rej while remaining>10%Q mean/max=29.48%/30.71%
-  NaiveTransfer     : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.11% (reqs=587)
-  ConservationField : false-rej while remaining>10%Q mean/max=0.00%/0.00%; false-rej in last10% mean=0.03% (reqs=587)
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=3.69%/4.20%, FR last10%=0.00%/0.00%, FR last5%=0.00%/0.00%, last5% seeds=10, orphan grants=1.5/3.0, modes=['scheduled'] crash range=10.000..10.000 rebuild ms=0.0/0.0
+  StaticEscrow  FR >10%=47.05%/48.02%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, modes=['scheduled'] crash range=10.000..10.000 rebuild ms=0.0/0.0, pre-crash consumed min=1200 reset balance min=0
+  NaiveTransfer  FR >10%=3.71%/4.02%, FR last10%=15.81%/22.18%, FR last5%=27.21%/36.31%, last5% seeds=10, orphan grants=0.0/0.0, modes=['importer after recv before ack'] crash range=10.005..10.062 rebuild ms=81.5/208.9, pre-crash consumed min=2374 reset balance min=-1568
+  ConservationFieldV1  FR >10%=3.68%/4.10%, FR last10%=3.08%/10.31%, FR last5%=5.83%/18.70%, last5% seeds=10, orphan grants=0.0/0.0, modes=['importer after recv before ack'] crash range=10.036..10.238 rebuild ms=52.7/75.1, pre-crash consumed min=2418 reset balance min=-1733
+  ConservationFieldV2  FR >10%=3.69%/4.19%, FR last10%=7.95%/13.79%, FR last5%=14.54%/24.24%, last5% seeds=10, orphan grants=0.0/0.0, modes=['importer after recv before ack'] crash range=10.000..10.011 rebuild ms=66.5/127.4, pre-crash consumed min=2362 reset balance min=-1380, DAG sends=0.4/1.0
 
-## S3-noWAL negative control (ConservationField, consumed/sent NOT persisted)
+## S9_clock  Equal physical load, 2.5x vs 0.4x clocks, partition  (N=2 Q=4000 RTT=40ms loss=0% dup=0% reorder=0% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 61.01%/60.22% | 38.99%/39.78% | 60.69%/58.58% | 1572.3/1657.0 | 25.8 | 697.5/708.8 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 99.15%/98.30% | 0.76%/1.70% | 98.56%/96.75% | 57.7/130.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.54%/98.47% | 0.02%/0.07% | 98.95%/96.75% | 41.9/130.0 | 0.0 | 0.0/0.0 | 156.7 | 86.7 | 75.9/89.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 76.28%/71.07% | 23.72%/28.93% | 75.83%/70.90% | 967.0/1164.0 | 0.0 | 0.0/0.0 | 1632.7 | 16.5 | 0.8/8.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 99.54%/98.47% | 0.05%/0.30% | 98.95%/96.75% | 41.9/130.0 | 0.0 | 0.0/0.0 | 344.1 | 196.2 | 165.3/325.0 |
 
-auditor caught violation in 10/10 seeds; violations mean=10591; oversell events mean/max=678.8/781; heal diff mean/max=782.8/810; ledger-vs-oracle mean=-782.8
-first violation sample: ['t=5.121 conservation diff 781', 't=5.121 ledger consumed 1538 != oracle sold 2319']
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 311166.2 | 3703.4 | 128.25 | 1.53 | 5197.6 | 63 | HB=12822.4/56, HBA=9329.4/63, REQ=221923.5/62, RESP=70794.3/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 99898.4 | 13878.6 | 25.24 | 3.51 | 1420.7 | 82 | ST=113777.0/82 |
+| ConservationFieldV1 | 151947.7 | 15688.0 | 50.26 | 5.18 | 1849.0 | 95 | PL=44893.1/93, ST=122742.6/95 |
+| ConservationFieldV2 | 149203.0 | 16213.5 | 37.67 | 4.10 | 1601.2 | 114 | PL=1175.3/101, ST=164241.2/114 |
+
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=38.99%/39.78%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=1.7/2.0, partition success mean/min=1.92%/1.35%, post-flip partition success mean/min=1.92%/1.35%, heal+1s success mean/min=100.00%/100.00%
+  StaticEscrow  FR >10%=0.00%/0.00%, FR last10%=7.36%/17.02%, FR last5%=14.36%/35.71%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=0.17%/0.74%, FR last5%=0.35%/1.48%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%
+  ConservationFieldV1  FR >10%=23.72%/28.93%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, partition success mean/min=59.17%/51.62%, post-flip partition success mean/min=59.17%/51.62%, heal+1s success mean/min=70.03%/47.67%, local rates at partition=40.50/248.08 ratio=6.13 (expected 6.25)
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=0.49%/2.91%, FR last5%=0.96%/5.66%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%, DAG sends=0.0/0.0
+
+## S10_half_duplex  0 -> 1 blocked, 1 -> 0 alive  (N=2 Q=4000 RTT=40ms loss=0% dup=0% reorder=0% seeds=10)
+| mechanism | over max | violations max | abs leak max | flight left max | success mean/min | false reject mean/max | fill mean/min | unsold mean/max | p50 ms | p99 ms mean/max | transfer units mean | transfers mean | pingpong mean/max |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CentralLock | 0 | 0 | 0 | 0 | 60.18%/59.26% | 39.82%/40.74% | 59.89%/57.48% | 1604.2/1701.0 | 40.6 | 695.9/708.7 | 0.0 | 0.0 | 0.0/0.0 |
+| StaticEscrow | 0 | 0 | 0 | 0 | 69.98%/68.00% | 30.02%/32.00% | 69.55%/68.92% | 1217.8/1243.0 | 0.0 | 0.0/0.0 | 0.0 | 0.0 | 0.0/0.0 |
+| NaiveTransfer | 0 | 0 | 0 | 0 | 99.54%/98.47% | 0.15%/0.52% | 98.95%/96.75% | 41.9/130.0 | 0.0 | 0.0/0.0 | 2871.4 | 390.9 | 25.7/39.0 |
+| ConservationFieldV1 | 0 | 0 | 0 | 0 | 99.51%/98.47% | 0.08%/0.30% | 98.92%/96.75% | 43.3/130.0 | 0.0 | 0.0/0.0 | 1533.3 | 16.4 | 0.0/0.0 |
+| ConservationFieldV2 | 0 | 0 | 0 | 0 | 99.54%/98.47% | 0.03%/0.22% | 98.95%/96.75% | 41.9/130.0 | 0.0 | 0.0/0.0 | 1238.8 | 237.2 | 36.8/131.0 |
+
+| mechanism | active wire B | drain wire B | active B/success | drain B/success | emitted packets | max packet B | emitted bytes by tag (mean B/max packet B) |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 703382.4 | 3784.6 | 293.94 | 1.58 | 11838.2 | 63 | HB=12742.0/56, HBA=9330.0/63, REQ=354006.7/62, RESP=331088.3/58 |
+| StaticEscrow | 0.0 | 0.0 | 0.00 | 0.00 | 0.0 | 0 |  |
+| NaiveTransfer | 96843.7 | 9780.0 | 24.47 | 2.47 | 1310.9 | 83 | ST=106623.7/83 |
+| ConservationFieldV1 | 76872.6 | 10850.2 | 19.43 | 2.74 | 956.5 | 95 | PL=1839.0/93, ST=85883.8/95 |
+| ConservationFieldV2 | 136375.7 | 13167.1 | 34.46 | 3.33 | 1452.2 | 113 | PL=473.5/99, ST=149069.3/113 |
+
+Diagnostics (mean/max unless stated, missing windows excluded)
+  CentralLock  FR >10%=39.82%/40.74%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=2.6/5.0, partition success mean/min=0.22%/0.12%, post-flip partition success mean/min=0.22%/0.12%, heal+1s success mean/min=100.00%/100.00%, blocked mass start/peak/end maxima=0/0/0
+  StaticEscrow  FR >10%=30.02%/32.00%, FR last10%=n/a/n/a, FR last5%=n/a/n/a, last5% seeds=0, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=62.95%/30.46%, blocked mass start/peak/end maxima=0/0/0
+  NaiveTransfer  FR >10%=0.00%/0.00%, FR last10%=1.44%/4.99%, FR last5%=2.77%/9.50%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%, blocked mass start/peak/end maxima=6/1031/1031
+  ConservationFieldV1  FR >10%=0.00%/0.00%, FR last10%=0.78%/2.91%, FR last5%=1.66%/5.66%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%, blocked mass start/peak/end maxima=0/135/135
+  ConservationFieldV2  FR >10%=0.00%/0.00%, FR last10%=0.29%/2.20%, FR last5%=0.58%/4.31%, last5% seeds=10, orphan grants=0.0/0.0, partition success mean/min=100.00%/100.00%, post-flip partition success mean/min=100.00%/100.00%, heal+1s success mean/min=100.00%/100.00%, blocked mass start/peak/end maxima=6/13/13, cap max=17 stalled checks=194.2/195.0 final unacked max=0, DAG sends=0.0/0.0
+
+## S3 WAL negative controls (V2, incarnation retained)
+noWAL-consumed  exact regression=10/10 violations mean/max=18656.2/19633.0 oversell seeds=10 mean/max=688.0/798.0 heal diff mean/max=783.8/811.0 consumed-sold mean=-783.8 first=['t=5.389 WAL consumed regression at 1']
+noWAL-sent  exact regression=10/10 violations mean/max=3279.3/11554.0 oversell seeds=0 mean/max=0.0/0.0 heal diff mean/max=0.0/0.0 consumed-sold mean=0.0 first=['t=5.389 WAL sent regression at 1']
+noWAL-both  exact regression=10/10 violations mean/max=22645.1/35182.0 oversell seeds=10 mean/max=688.2/798.0 heal diff mean/max=784.7/811.0 consumed-sold mean=-783.8 first=['t=5.389 WAL consumed regression at 1']
 
 ## Hard assertions
-ALL PASSED: every main run had 0 oversell, 0 audit violations, heal diff == 0, in-flight == 0, ledger == oracle; noWAL control detected in all seeds.
-
-elapsed 24.5s
+Zero-time wire audited at emission  main=864482 negative=258129 (extra tests audited separately)
+Main runs=575  WAL negative runs=30  elapsed=80.0s
+ALL PASSED  zero oversell, audit violations, leak, residual flight, ledger mismatch or pending requests in main runs.
