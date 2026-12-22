@@ -1093,3 +1093,235 @@ func TestMultiKeyValidationCrashRebootAndSpoofedUDP(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestMultiKeyPerPeerHealingWithDeadPeer(t *testing.T) {
+	// 3-node setup (A=0, B=1, C=2), 3 keys:
+	//   Key 0: A starts with 5 (A will donate to B after A reboots while C is dead)
+	//   Key 1: C starts with 3 (C donates 2 to A before dying permanently -> A has deficit -2 after reboot)
+	//   Key 2: B starts with 5 (B donates 1 to A pre-crash, then 3 more post-reboot once A heals with B)
+	cfgs := []MKConfig{
+		{ID: 0, N: 3, Keys: 3, Initial: []int64{5, 0, 0}, Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, Bootstrap: true},
+		{ID: 1, N: 3, Keys: 3, Initial: []int64{0, 0, 5}, Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, Bootstrap: true},
+		{ID: 2, N: 3, Keys: 3, Initial: []int64{0, 3, 0}, Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, Bootstrap: true},
+	}
+	keyMK(t, cfgs)
+	proxy := newMKProxy(t, 3, 3, 42)
+	routes := []*net.UDPAddr{proxy.conn.LocalAddr().(*net.UDPAddr)}
+
+	conns := make([]*net.UDPConn, 3)
+	nodes := make([]*MultiNode, 3)
+	cancels := make([]context.CancelFunc, 3)
+	wgs := make([]sync.WaitGroup, 3)
+	startNode := func(i int) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels[i] = cancel
+		n := nodes[i]
+		conn := conns[i]
+		wgs[i].Go(func() {
+			if err := n.RunUDP(ctx, conn, routes, 3*time.Millisecond); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("node %d RunUDP: %v", i, err)
+			}
+		})
+	}
+	stopNode := func(i int) {
+		if cancels[i] != nil {
+			cancels[i]()
+			wgs[i].Wait()
+			cancels[i] = nil
+		}
+	}
+
+	for i := range 3 {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		check(t, conn.SetReadBuffer(4<<20))
+		check(t, conn.SetWriteBuffer(4<<20))
+		conns[i] = conn
+		proxy.mu.Lock()
+		proxy.addrs[i] = conn.LocalAddr().(*net.UDPAddr)
+		proxy.mu.Unlock()
+		n, err := OpenMulti(cfgs[i])
+		check(t, err)
+		nodes[i] = n
+	}
+	t.Cleanup(func() {
+		for i := range 3 {
+			stopNode(i)
+			if conns[i] != nil {
+				_ = conns[i].Close()
+			}
+			if nodes[i] != nil {
+				_ = nodes[i].Close()
+			}
+		}
+	})
+	for i := range 3 {
+		startNode(i)
+	}
+
+	// Phase 1: A consumes 2 of Key 1 (from C) and 1 of Key 2 (from B).
+	_, err := nodes[0].SubmitGroups([]GroupOrder{
+		{101, []Leg{{1, 2}}},
+		{102, []Leg{{2, 1}}},
+	})
+	check(t, err)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		s0, err := nodes[0].Snapshot()
+		check(t, err)
+		s1, err := nodes[1].Snapshot()
+		check(t, err)
+		s2, err := nodes[2].Snapshot()
+		check(t, err)
+		if s0.Orders[101] != nil && s0.Orders[102] != nil && s0.Backlog == 0 && inflight([]MKState{s0, s1, s2}) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("phase 1 timeout: s0=%+v s1=%+v s2=%+v", s0, s1, s2)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Phase 2: C dies permanently; A crashes and reboots (Epoch 2).
+	stopNode(2)
+	snapC, err := nodes[2].Snapshot()
+	check(t, err)
+	check(t, nodes[2].Close())
+	nodes[2] = nil
+	check(t, conns[2].Close())
+	conns[2] = nil
+
+	stopNode(0)
+	check(t, nodes[0].Close())
+	reopenA := cfgs[0]
+	reopenA.Bootstrap = false
+	nodes[0], err = OpenMulti(reopenA)
+	check(t, err)
+
+	rebootA, err := nodes[0].Snapshot()
+	check(t, err)
+	if rebootA.Epoch != 2 || !rebootA.Healing[1] || !rebootA.Healing[2] ||
+		rebootA.Avail[0] != 5 || rebootA.Avail[1] != -2 || rebootA.Avail[2] != -1 {
+		t.Fatalf("unexpected post-reboot state on A: %+v", rebootA)
+	}
+
+	// Queue a deficit-key order (Key 1, Avail=-2) ahead of a healthy-key order (Key 2) on A,
+	// and a healthy-key order (Key 0) on B that requires A to donate while C stays dead.
+	_, err = nodes[0].SubmitGroups([]GroupOrder{
+		{103, []Leg{{1, 1}}},
+		{104, []Leg{{2, 3}}},
+	})
+	check(t, err)
+	_, err = nodes[1].SubmitGroups([]GroupOrder{
+		{201, []Leg{{0, 3}}},
+	})
+	check(t, err)
+
+	// Phase 3: Resume A while C remains permanently dead.
+	startNode(0)
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		sA, err := nodes[0].Snapshot()
+		check(t, err)
+		sB, err := nodes[1].Snapshot()
+		check(t, err)
+		abSettled := true
+		for k := range 3 {
+			if sA.Sent[1][k] != sB.Recv[0][k] || sB.Sent[0][k] != sA.Recv[1][k] {
+				abSettled = false
+				break
+			}
+		}
+		if !sA.Healing[1] && sA.Healing[2] && sA.Orders[104] != nil && sB.Orders[201] != nil && abSettled {
+			if sA.Orders[103] != nil || sA.Backlog != 1 || sA.Avail[1] != -2 {
+				t.Fatalf("deficit key 1 unexpectedly filled or modified: sA=%+v", sA)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("A failed to heal with B and exchange healthy keys while C is dead: sA=%+v sB=%+v", sA, sB)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Phase 4: Drain remaining healthy stock on A & B and verify 0 oversell, exact conservation, and Zero-Time Wire.
+	check(t, nodes[0].ConsumeGroup(105, []Leg{{0, 2}}))
+	check(t, nodes[1].ConsumeGroup(202, []Leg{{2, 1}}))
+	for _, probe := range []struct {
+		n   *MultiNode
+		id  int64
+		key uint32
+	}{
+		{nodes[0], 106, 0}, {nodes[0], 107, 1}, {nodes[0], 108, 2},
+		{nodes[1], 203, 0}, {nodes[1], 204, 1}, {nodes[1], 205, 2},
+	} {
+		if err := probe.n.ConsumeGroup(probe.id, []Leg{{probe.key, 1}}); !errors.Is(err, ErrQuota) {
+			t.Fatalf("oversell probe order %d key %d: got %v, want ErrQuota", probe.id, probe.key, err)
+		}
+	}
+
+	stopNode(0)
+	stopNode(1)
+	sA, err := nodes[0].Snapshot()
+	check(t, err)
+	sB, err := nodes[1].Snapshot()
+	check(t, err)
+	if nodes[0].Wire.Rejected.Load() != 0 || nodes[0].Wire.AuthRejected.Load() != 0 ||
+		nodes[1].Wire.Rejected.Load() != 0 || nodes[1].Wire.AuthRejected.Load() != 0 {
+		t.Fatalf("unexpected wire rejections: A=(%d,%d) B=(%d,%d)",
+			nodes[0].Wire.Rejected.Load(), nodes[0].Wire.AuthRejected.Load(),
+			nodes[1].Wire.Rejected.Load(), nodes[1].Wire.AuthRejected.Load())
+	}
+	check(t, nodes[0].Close())
+	nodes[0] = nil
+	check(t, nodes[1].Close())
+	nodes[1] = nil
+
+	all := []MKState{sA, sB, snapC}
+	for i, c := range cfgs {
+		l, err := AuditMultiWAL(c)
+		check(t, err)
+		if !slices.Equal(l.Consumed, all[i].Consumed) || !slices.Equal(l.Returned, all[i].Returned) {
+			t.Fatalf("node %d WAL mismatch: disk=%+v mem=%+v", i, l, all[i])
+		}
+		for j := range 3 {
+			if !slices.Equal(l.Sent[j], all[i].Sent[j]) {
+				t.Fatalf("node %d edge %d Sent WAL mismatch", i, j)
+			}
+		}
+	}
+	for k := range 3 {
+		var initial, held, net, flight int64
+		for i := range 3 {
+			initial += cfgs[i].Initial[k]
+			held += all[i].Avail[k]
+			net += all[i].Consumed[k] - all[i].Returned[k]
+			trueAvail := all[i].Avail[k]
+			for j := range 3 {
+				if i != j {
+					d := all[j].Sent[i][k] - all[i].Recv[j][k]
+					if d < 0 {
+						t.Fatalf("key %d negative inflight %d->%d: %d", k, j, i, d)
+					}
+					flight += d
+					trueAvail += d
+				}
+			}
+			if trueAvail < 0 {
+				t.Fatalf("key %d node %d negative true availability: %d", k, i, trueAvail)
+			}
+		}
+		if held+net+flight != initial || net > initial {
+			t.Fatalf("key %d conservation failed: initial=%d held=%d net=%d flight=%d", k, initial, held, net, flight)
+		}
+		if (k == 0 || k == 2) && (flight != 0 || net != initial) {
+			t.Fatalf("healthy key %d did not drain cleanly: net=%d/%d flight=%d", k, net, initial, flight)
+		}
+	}
+	ps := proxy.snapshot()
+	if ps.Captured == 0 || ps.Bad != 0 || ps.ZeroTimeOK != ps.Captured {
+		t.Fatalf("Zero-Time Wire check failed: %+v", ps)
+	}
+	t.Logf("per-peer healing with dead C: A.Epoch=%d A.Healing=%v A.Avail=%v A.Sent[B]=%v B.Sent[A]=%v ZeroTimeOK=%d/%d oversell=0 leak=0",
+		sA.Epoch, sA.Healing, sA.Avail, sA.Sent[1], sB.Sent[0], ps.ZeroTimeOK, ps.Captured)
+}

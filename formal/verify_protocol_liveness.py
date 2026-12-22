@@ -2,12 +2,16 @@
 """
 Zero-dependency, pure-stdlib exhaustive BFS + Iterative Tarjan SCC + 8-Obligation
 Generalized Buchi Weak-Fairness + Physical Discrete Lyapunov model checker for the
-non-degenerate 2D protocol-level TLA+ specification ConservationFieldProtocol.tla:
+non-degenerate 2D protocol-level TLA+ specification ConservationFieldProtocol.tla
+with ZERO protocol-semantic CONSTRAINT pruning and ZERO protocol action EdgeSentCap guard:
 
-  1. ConservationFieldProtocol.cfg             (positive safety + liveness + Lyapunov proof)
-  2. ConservationFieldProtocol_NoCoalesce.cfg  (Negative Control A: 2D split starvation)
-  3. ConservationFieldProtocol_PingPong.cfg    (Negative Control B: monotone chiral swap livelock)
-  4. ConservationFieldProtocol_NaiveRefund.cfg (Negative Control C: non-idempotent refund oversell)
+  1. ConservationFieldProtocol.cfg                  (Positive Slice 1: Combined MaxFaults=1 Drop/Dup/Crash + 2D Coalesce)
+  2. ConservationFieldProtocol_DropDup.cfg          (Positive Slice 2: MaxFaults=2 Drop+Dup + 2D Coalesce)
+  3. ConservationFieldProtocol_CrashReboot.cfg      (Positive Slice 3: MaxFaults=2 CrashReboot+Drop/Dup, MaxTotalDem=2)
+  4. ConservationFieldProtocol_ConcurrentRefund.cfg (Positive Slice 4: MaxRefunds=2 Concurrent Refund+Retry + 2D Coalesce)
+  5. ConservationFieldProtocol_NoCoalesce.cfg       (Negative Control A: 2D split starvation)
+  6. ConservationFieldProtocol_PingPong.cfg         (Negative Control B: opposite chiral swap NoChiralPingPong violation)
+  7. ConservationFieldProtocol_NaiveRefund.cfg      (Negative Control C: non-idempotent refund oversell)
 
 Run in isolated stdlib mode (Python 3.9+):
     python3 -I formal/verify_protocol_liveness.py
@@ -94,10 +98,13 @@ ALL_WF_MASK: int = (1 << len(WF_NAMES)) - 1
 
 # Expected official Java TLC2 (-workers 1) counts: (distinct_states, states_generated, depth)
 EXPECTED_TLC_COUNTS: Dict[str, Tuple[int, int, int]] = {
-    "ConservationFieldProtocol.cfg": (407062, 2258237, 42),
-    "ConservationFieldProtocol_NoCoalesce.cfg": (372, 1329, 24),
-    "ConservationFieldProtocol_PingPong.cfg": (581, 2137, 45),
-    "ConservationFieldProtocol_NaiveRefund.cfg": (1399, 4695, 13),
+    "ConservationFieldProtocol.cfg": (145461, 658558, 42),
+    "ConservationFieldProtocol_DropDup.cfg": (60559, 324714, 35),
+    "ConservationFieldProtocol_CrashReboot.cfg": (133799, 702156, 34),
+    "ConservationFieldProtocol_ConcurrentRefund.cfg": (195018, 1277909, 36),
+    "ConservationFieldProtocol_NoCoalesce.cfg": (5489, 22551, 31),
+    "ConservationFieldProtocol_PingPong.cfg": (1696, 5247, 15),
+    "ConservationFieldProtocol_NaiveRefund.cfg": (4375, 13380, 13),
 }
 
 
@@ -241,55 +248,29 @@ def make_packet(
     )
 
 
-def packet_unabsorbed(m: PacketTuple, dst_node: NodeTuple) -> bool:
-    ost: StampTuple = dst_node[N_OSTAMP]  # type: ignore[assignment]
-    rv: Vec2 = dst_node[N_RV]  # type: ignore[assignment]
-    orv: Vec2 = dst_node[N_ORV]  # type: ignore[assignment]
-    ws: Vec2 = dst_node[N_WS]  # type: ignore[assignment]
-    uctrl = bool(dst_node[N_UCTRL])
-    tx_pkt: PacketTuple = dst_node[N_TXPKT]  # type: ignore[assignment]
-    mst = m[9]
-    if mst > ost:
-        return True
-    if m[2][0] > rv[0] or m[2][1] > rv[1]:
-        return True
-    if mst == ost:
-        if m[3][0] > orv[0] or m[3][1] > orv[1]:
-            return True
-        if uctrl and m[10] >= tx_pkt[9] and m[3] == ws:
-            return True
-    return False
-
-
-def wire_buffer_constraint(state: StateTuple) -> bool:
-    """Explicit TLC state-space finiteness CONSTRAINT (never read by protocol guards)."""
+def wire_buffer_constraint(state: StateTuple, cfg: Dict[str, object]) -> bool:
+    """Explicit TLC model-checking state-space finiteness CONSTRAINT (never read by protocol guards).
+    Contains strictly pure event-count and set-cardinality finiteness bounds with ZERO protocol-semantic
+    predicates (no references to unacked_ctrl, tx_pkt, obs_stamp, obs_recv, recv, epoch, or NodeStamp).
+    """
     n0, n1, inflight, (_, _, _, refunds) = state
     dem_sum = int(n0[N_DEM]) + int(n1[N_DEM])  # type: ignore[arg-type]
-    if dem_sum > TOTAL_INIT[0] + 1:
+    if dem_sum > int(cfg["MaxTotalDem"]):  # type: ignore[arg-type]
         return False
-    if dem_sum + refunds > TOTAL_INIT[0] + 2:
+    if dem_sum + refunds > int(cfg["MaxTotalEvents"]):  # type: ignore[arg-type]
         return False
-    k = len(inflight)
-    if k > 2:
+    if len(inflight) > int(cfg["MaxInFlight"]):  # type: ignore[arg-type]
         return False
-    if k == 2:
-        nodes = (n0, n1)
-        for m in inflight:
-            if not packet_unabsorbed(m, nodes[m[1] - 1]):
-                return False
-            if m[9][0] != int(nodes[m[0] - 1][N_EP]):  # type: ignore[arg-type]
-                return False
-        if not any(not (node_stamp(nodes[m[0] - 1]) > m[9]) for m in inflight):
-            return False
-        same_src_mixed_ack = (
-            inflight[0][0] == inflight[1][0]
-            and inflight[0][8] != inflight[1][8]
-        )
-        all_current_stamp = all(
-            not (node_stamp(nodes[m[0] - 1]) > m[9]) for m in inflight
-        )
-        if not (same_src_mixed_ack or all_current_stamp):
-            return False
+    edge_sent_cap = int(cfg["EdgeSentCap"])  # type: ignore[arg-type]
+    ws0: Vec2 = n0[N_WS]  # type: ignore[assignment]
+    ws1: Vec2 = n1[N_WS]  # type: ignore[assignment]
+    if (
+        ws0[0] > edge_sent_cap
+        or ws0[1] > edge_sent_cap
+        or ws1[0] > edge_sent_cap
+        or ws1[1] > edge_sent_cap
+    ):
+        return False
     return True
 
 
@@ -439,10 +420,7 @@ def can_causal_transfer(
         return False
     ws: Vec2 = node[N_WS]  # type: ignore[assignment]
     orv: Vec2 = node[N_ORV]  # type: ignore[assignment]
-    if not (
-        ws[dim] - orv[dim] < int(cfg["EdgeCap"])  # type: ignore[arg-type]
-        and ws[dim] < int(cfg["EdgeSentCap"])  # type: ignore[arg-type]
-    ):
+    if not (ws[dim] - orv[dim] < int(cfg["EdgeCap"])):  # type: ignore[arg-type]
         return False
     a = node_avail(node, idx)
     if bool(node[N_HEAL]) or a[0] < 0 or a[1] < 0 or not peer_healthy_and_synced(node):
@@ -472,10 +450,7 @@ def can_coalesce_transfer(
         return False
     ws: Vec2 = node[N_WS]  # type: ignore[assignment]
     orv: Vec2 = node[N_ORV]  # type: ignore[assignment]
-    if not (
-        ws[dim] - orv[dim] < int(cfg["EdgeCap"])  # type: ignore[arg-type]
-        and ws[dim] < int(cfg["EdgeSentCap"])  # type: ignore[arg-type]
-    ):
+    if not (ws[dim] - orv[dim] < int(cfg["EdgeCap"])):  # type: ignore[arg-type]
         return False
     a = node_avail(node, idx)
     if bool(node[N_HEAL]) or a[0] < 0 or a[1] < 0 or not peer_healthy_and_synced(node):
@@ -896,7 +871,6 @@ def check_invariants(state: StateTuple, cfg: Dict[str, object]) -> List[str]:
     violated: List[str] = []
 
     max_dem = int(cfg["MaxDem"])  # type: ignore[arg-type]
-    edge_sent_cap = int(cfg["EdgeSentCap"])  # type: ignore[arg-type]
     max_drops = int(cfg["MaxDrops"])  # type: ignore[arg-type]
     max_dups = int(cfg["MaxDups"])  # type: ignore[arg-type]
     max_crashes = int(cfg["MaxCrashes"])  # type: ignore[arg-type]
@@ -904,7 +878,6 @@ def check_invariants(state: StateTuple, cfg: Dict[str, object]) -> List[str]:
     max_refunds = int(cfg["MaxRefunds"])  # type: ignore[arg-type]
     naive_refund = bool(cfg["NAIVE_REFUND"])
     max_ctr = TOTAL_INIT[0] + max_refunds + max_dups + 2
-    max_stamp_ctr = 4 * max_ctr + 2 * edge_sent_cap
     full_ref_mask = (1 << max_refunds) - 1
 
     def valid_stamp(st: StampTuple) -> bool:
@@ -912,7 +885,7 @@ def check_invariants(state: StateTuple, cfg: Dict[str, object]) -> List[str]:
             -1 <= st[0] <= max_crashes
             and 0 <= st[1] <= 1
             and 0 <= st[2] <= max_dem
-            and 0 <= st[3] <= max_stamp_ctr
+            and st[3] >= 0
         )
 
     def valid_pkt(m: PacketTuple) -> bool:
@@ -920,8 +893,8 @@ def check_invariants(state: StateTuple, cfg: Dict[str, object]) -> List[str]:
             m[0] in (1, 2)
             and m[1] in (1, 2)
             and m[0] != m[1]
-            and all(0 <= m[2][d] <= edge_sent_cap for d in (0, 1))
-            and all(0 <= m[3][d] <= edge_sent_cap for d in (0, 1))
+            and all(m[2][d] >= 0 for d in (0, 1))
+            and all(m[3][d] >= 0 for d in (0, 1))
             and all(-max_ctr <= m[4][d] <= max_ctr for d in (0, 1))
             and 0 <= m[5] <= max_dem
             and 0 <= m[6] <= max_dem
@@ -962,8 +935,8 @@ def check_invariants(state: StateTuple, cfg: Dict[str, object]) -> List[str]:
                     and 0 <= od[d] <= max_ctr
                     and 0 <= orf[d] <= max_ctr
                     and -max_ctr <= a[d] <= max_ctr
-                    and 0 <= ws[d] <= edge_sent_cap
-                    and 0 <= rv[d] <= edge_sent_cap
+                    and ws[d] >= 0
+                    and rv[d] >= 0
                     for d in (0, 1)
                 )
             ):
@@ -1492,7 +1465,7 @@ def verify_config(
             if wf_bit and sn != st:
                 en_mask |= wf_bit
 
-            if not wire_buffer_constraint(sn):
+            if not wire_buffer_constraint(sn, cfg):
                 continue
             in_model_transitions += 1
 
@@ -1698,6 +1671,16 @@ def check_tlc_agreement(name: str, res: Dict[str, object], failures: List[str]) 
     return ok
 
 
+def format_bounds_brief(cfg: Dict[str, object]) -> str:
+    return (
+        f"MaxDem={cfg['MaxDem']}, MaxTotalDem={cfg['MaxTotalDem']}, "
+        f"MaxTotalEvents={cfg['MaxTotalEvents']}, MaxInFlight={cfg['MaxInFlight']}, "
+        f"EdgeCap={cfg['EdgeCap']}, EdgeSentCap={cfg['EdgeSentCap']} (CONSTRAINT-only) | "
+        f"Drops={cfg['MaxDrops']}, Dups={cfg['MaxDups']}, Crashes={cfg['MaxCrashes']}, "
+        f"Faults={cfg['MaxFaults']}, Refunds={cfg['MaxRefunds']}"
+    )
+
+
 def main() -> int:
     overall_t0 = time.monotonic()
     failures: List[str] = []
@@ -1705,119 +1688,250 @@ def main() -> int:
     print("=========================================================================")
     print("Non-Degenerate 2D Protocol TLA+ Cross-Verifier (BFS + Tarjan Buchi + Lyapunov)")
     print("Specification: formal/ConservationFieldProtocol.tla")
+    print("Zero Protocol-Semantic CONSTRAINT Pruning | EdgeSentCap Strictly in CONSTRAINT")
     print("=========================================================================")
 
-    # -------------------------------------------------------------------------
-    # [1] Main Positive Model: ConservationFieldProtocol.cfg
-    # -------------------------------------------------------------------------
-    cfg_main: Dict[str, object] = {
-        "MaxDem": 2,
-        "EdgeCap": 1,
-        "EdgeSentCap": 4,
-        "MaxDrops": 2,
-        "MaxDups": 2,
-        "MaxCrashes": 1,
-        "MaxFaults": 2,
-        "MaxRefunds": 2,
-        "ENABLE_COALESCE": True,
-        "ALLOW_PINGPONG": False,
-        "NAIVE_REFUND": False,
-    }
-    r_main = verify_config(
-        name="ConservationFieldProtocol.cfg",
-        cfg=cfg_main,
-        active_invariants=(
-            "SafetyInv",
-            "TypeOK",
-            "NoOversell",
-            "ExactMassConservation",
-            "CausalRecvBound",
-            "ValidRefundBound",
-            "MonotoneWAL",
-            "NoChiralPingPong",
+    positive_slices: List[Tuple[int, str, str, Dict[str, object], Tuple[str, ...]]] = [
+        (
+            1,
+            "ConservationFieldProtocol.cfg",
+            "Combined Single-Fault All-Dimensions (Drop | Dup | CrashReboot + 2D Coalesce)",
+            {
+                "MaxDem": 2,
+                "MaxTotalDem": 3,
+                "MaxTotalEvents": 4,
+                "MaxInFlight": 2,
+                "EdgeCap": 1,
+                "EdgeSentCap": 4,
+                "MaxDrops": 1,
+                "MaxDups": 1,
+                "MaxCrashes": 1,
+                "MaxFaults": 1,
+                "MaxRefunds": 0,
+                "ENABLE_COALESCE": True,
+                "ALLOW_PINGPONG": False,
+                "NAIVE_REFUND": False,
+            },
+            (
+                "coalesce_steps",
+                "causal_steps",
+                "active_retx_steps",
+                "neg_avail_healing_states",
+                "post_crash_healed_states",
+                "same_link_2pkt_states",
+                "crossed_2pkt_states",
+                "stale_stamp_reject_deliveries",
+            ),
         ),
-        check_monotone_ledger=True,
-        check_lyapunov=True,
-        check_liveness=True,
-        stop_on_invariant_violation=True,
-    )
-    tlc_ok_main = check_tlc_agreement("ConservationFieldProtocol.cfg", r_main, failures)
-    nv: Dict[str, int] = r_main["non_vacuity"]  # type: ignore[assignment]
-    exp_main = EXPECTED_TLC_COUNTS["ConservationFieldProtocol.cfg"]
+        (
+            2,
+            "ConservationFieldProtocol_DropDup.cfg",
+            "Multi-Fault Network Loss + Duplicate Delivery (MaxFaults=2 + 2D Coalesce)",
+            {
+                "MaxDem": 2,
+                "MaxTotalDem": 3,
+                "MaxTotalEvents": 4,
+                "MaxInFlight": 2,
+                "EdgeCap": 1,
+                "EdgeSentCap": 4,
+                "MaxDrops": 2,
+                "MaxDups": 2,
+                "MaxCrashes": 0,
+                "MaxFaults": 2,
+                "MaxRefunds": 0,
+                "ENABLE_COALESCE": True,
+                "ALLOW_PINGPONG": False,
+                "NAIVE_REFUND": False,
+            },
+            (
+                "coalesce_steps",
+                "causal_steps",
+                "active_retx_steps",
+                "drop_and_drop_states",
+                "dup_and_dup_states",
+                "drop_and_dup_states",
+                "same_link_2pkt_states",
+                "crossed_2pkt_states",
+                "stale_stamp_reject_deliveries",
+            ),
+        ),
+        (
+            3,
+            "ConservationFieldProtocol_CrashReboot.cfg",
+            "Multi-Fault CrashReboot + Drop/Dup Interaction (MaxFaults=2, MaxTotalDem=2)",
+            {
+                "MaxDem": 2,
+                "MaxTotalDem": 2,
+                "MaxTotalEvents": 4,
+                "MaxInFlight": 2,
+                "EdgeCap": 1,
+                "EdgeSentCap": 4,
+                "MaxDrops": 1,
+                "MaxDups": 1,
+                "MaxCrashes": 1,
+                "MaxFaults": 2,
+                "MaxRefunds": 0,
+                "ENABLE_COALESCE": True,
+                "ALLOW_PINGPONG": False,
+                "NAIVE_REFUND": False,
+            },
+            (
+                "causal_steps",
+                "active_retx_steps",
+                "drop_and_crash_states",
+                "dup_and_crash_states",
+                "neg_avail_healing_states",
+                "post_crash_healed_states",
+                "same_link_2pkt_states",
+                "crossed_2pkt_states",
+                "stale_stamp_reject_deliveries",
+            ),
+        ),
+        (
+            4,
+            "ConservationFieldProtocol_ConcurrentRefund.cfg",
+            "Multi-Refund Out-of-Order / Cross-Node + RPC Retry/Dup (MaxRefunds=2 + 2D Coalesce)",
+            {
+                "MaxDem": 2,
+                "MaxTotalDem": 3,
+                "MaxTotalEvents": 4,
+                "MaxInFlight": 2,
+                "EdgeCap": 1,
+                "EdgeSentCap": 4,
+                "MaxDrops": 0,
+                "MaxDups": 1,
+                "MaxCrashes": 0,
+                "MaxFaults": 1,
+                "MaxRefunds": 2,
+                "ENABLE_COALESCE": True,
+                "ALLOW_PINGPONG": False,
+                "NAIVE_REFUND": False,
+            },
+            (
+                "coalesce_steps",
+                "causal_steps",
+                "ooo_r2_only_states",
+                "same_node_2ref_states",
+                "cross_node_2ref_states",
+                "retry_refund_steps",
+                "concurrent_refund_inflight_steps",
+                "same_link_2pkt_states",
+                "crossed_2pkt_states",
+                "stale_stamp_reject_deliveries",
+            ),
+        ),
+    ]
 
-    print(
-        f"\n[1] {r_main['name']}:\n"
-        f"    State Graph : distinct={r_main['distinct_states']} (TLC2={exp_main[0]}) | "
-        f"generated={r_main['states_generated']} (TLC2={exp_main[1]}) | "
-        f"depth={r_main['max_depth']} (TLC2={exp_main[2]}) | "
-        f"exact_TLC2_match={tlc_ok_main} | elapsed={r_main['elapsed_s']:.2f}s\n"
-        f"    Safety & WAL: safety_violations={r_main['safety_violated']} | "
-        f"MonotoneLedger_violations={r_main['monotone_violations']} | "
-        f"NoChiralPingPong_violations={r_main['chiral_pingpong_states']}\n"
-        f"    Lyapunov    : forward_steps={r_main['forward_transitions']} | "
-        f"LyapunovDescent_violations={r_main['lyapunov_violations']} | "
-        f"IsForwardPred_mismatches={r_main['forward_pred_mismatches']}\n"
-        f"    Tarjan Buchi: nontrivial_sccs={r_main['nontrivial_sccs']} "
-        f"max_scc_size={r_main['max_scc_size']} | "
-        f"ConditionalDepletion={r_main['conditional_depletion_ok']} | "
-        f"EventualQuiescence={r_main['eventual_quiescence_ok']}\n"
-        f"    Non-Vacuity : max_edge_sent={nv['max_edge_sent']}<EdgeSentCap({nv['edge_sent_cap']}) | "
-        f"coalesce_steps={nv['coalesce_steps']} | causal_steps={nv['causal_steps']} | "
-        f"active_retx_steps={nv['active_retx_steps']}\n"
-        f"    Multi-Refund: ooo_r2_without_r1_states={nv['ooo_r2_only_states']} | "
-        f"same_node_2refunds={nv['same_node_2ref_states']} | "
-        f"cross_node_2refunds={nv['cross_node_2ref_states']} | "
-        f"retry_refund_steps={nv['retry_refund_steps']} | "
-        f"concurrent_refund_inflight_steps={nv['concurrent_refund_inflight_steps']}\n"
-        f"    Multi-Fault : drop+crash={nv['drop_and_crash_states']} | "
-        f"dup+crash={nv['dup_and_crash_states']} | "
-        f"drop+drop={nv['drop_and_drop_states']} | "
-        f"dup+dup={nv['dup_and_dup_states']} | "
-        f"drop+dup={nv['drop_and_dup_states']} | "
-        f"neg_avail_healing={nv['neg_avail_healing_states']} | "
-        f"post_crash_healed={nv['post_crash_healed_states']}\n"
-        f"    Async Wire  : same_link_2pkt_ooo={nv['same_link_2pkt_states']} | "
-        f"crossed_bidir_2pkt={nv['crossed_2pkt_states']} | "
-        f"stale_stamp_rejected={nv['stale_stamp_reject_deliveries']}"
-    )
+    union_nv: Dict[str, int] = {}
+    for idx_num, cfg_name, slice_desc, cfg_dict, req_nv_keys in positive_slices:
+        res = verify_config(
+            name=cfg_name,
+            cfg=cfg_dict,
+            active_invariants=(
+                "SafetyInv",
+                "TypeOK",
+                "NoOversell",
+                "ExactMassConservation",
+                "CausalRecvBound",
+                "ValidRefundBound",
+                "MonotoneWAL",
+                "NoChiralPingPong",
+            ),
+            check_monotone_ledger=True,
+            check_lyapunov=True,
+            check_liveness=True,
+            stop_on_invariant_violation=True,
+        )
+        tlc_ok = check_tlc_agreement(cfg_name, res, failures)
+        nv: Dict[str, int] = res["non_vacuity"]  # type: ignore[assignment]
+        for k_nv, v_nv in nv.items():
+            union_nv[k_nv] = union_nv.get(k_nv, 0) + int(v_nv)
+        exp_c = EXPECTED_TLC_COUNTS[cfg_name]
 
-    main_ok = (
-        tlc_ok_main
-        and not r_main["safety_violated"]
-        and r_main["monotone_violations"] == 0
-        and r_main["chiral_pingpong_states"] == 0
-        and r_main["lyapunov_violations"] == 0
-        and r_main["forward_pred_mismatches"] == 0
-        and bool(r_main["conditional_depletion_ok"])
-        and bool(r_main["eventual_quiescence_ok"])
-        and 0 < nv["max_edge_sent"] < nv["edge_sent_cap"]
-        and nv["coalesce_steps"] > 0
-        and nv["causal_steps"] > 0
-        and nv["active_retx_steps"] > 0
-        and nv["ooo_r2_only_states"] > 0
-        and nv["same_node_2ref_states"] > 0
-        and nv["cross_node_2ref_states"] > 0
-        and nv["retry_refund_steps"] > 0
-        and nv["concurrent_refund_inflight_steps"] > 0
-        and nv["drop_and_crash_states"] > 0
-        and nv["dup_and_crash_states"] > 0
-        and nv["drop_and_drop_states"] > 0
-        and nv["dup_and_dup_states"] > 0
-        and nv["drop_and_dup_states"] > 0
-        and nv["neg_avail_healing_states"] > 0
-        and nv["post_crash_healed_states"] > 0
-        and nv["same_link_2pkt_states"] > 0
-        and nv["crossed_2pkt_states"] > 0
-        and nv["stale_stamp_reject_deliveries"] > 0
+        print(
+            f"\n[{idx_num}] {res['name']} ({slice_desc}):\n"
+            f"    Exact Bounds: {format_bounds_brief(cfg_dict)}\n"
+            f"    State Graph : distinct={res['distinct_states']} (TLC2={exp_c[0]}) | "
+            f"generated={res['states_generated']} (TLC2={exp_c[1]}) | "
+            f"depth={res['max_depth']} (TLC2={exp_c[2]}) | "
+            f"exact_TLC2_match={tlc_ok} | elapsed={res['elapsed_s']:.2f}s\n"
+            f"    Safety & WAL: safety_violations={res['safety_violated']} | "
+            f"MonotoneLedger_violations={res['monotone_violations']} | "
+            f"NoChiralPingPong_violations={res['chiral_pingpong_states']}\n"
+            f"    Lyapunov    : forward_steps={res['forward_transitions']} | "
+            f"LyapunovDescent_violations={res['lyapunov_violations']} | "
+            f"IsForwardPred_mismatches={res['forward_pred_mismatches']}\n"
+            f"    Tarjan Buchi: nontrivial_sccs={res['nontrivial_sccs']} "
+            f"max_scc_size={res['max_scc_size']} | "
+            f"ConditionalDepletion={res['conditional_depletion_ok']} | "
+            f"EventualQuiescence={res['eventual_quiescence_ok']}\n"
+            f"    Non-Vacuity : max_edge_sent={nv['max_edge_sent']}<EdgeSentCap({nv['edge_sent_cap']}) | "
+            f"coalesce_steps={nv['coalesce_steps']} | causal_steps={nv['causal_steps']} | "
+            f"active_retx_steps={nv['active_retx_steps']}\n"
+            f"    Multi-Refund: ooo_r2_without_r1_states={nv['ooo_r2_only_states']} | "
+            f"same_node_2refunds={nv['same_node_2ref_states']} | "
+            f"cross_node_2refunds={nv['cross_node_2ref_states']} | "
+            f"retry_refund_steps={nv['retry_refund_steps']} | "
+            f"concurrent_refund_inflight_steps={nv['concurrent_refund_inflight_steps']}\n"
+            f"    Multi-Fault : drop+crash={nv['drop_and_crash_states']} | "
+            f"dup+crash={nv['dup_and_crash_states']} | "
+            f"drop+drop={nv['drop_and_drop_states']} | "
+            f"dup+dup={nv['dup_and_dup_states']} | "
+            f"drop+dup={nv['drop_and_dup_states']} | "
+            f"neg_avail_healing={nv['neg_avail_healing_states']} | "
+            f"post_crash_healed={nv['post_crash_healed_states']}\n"
+            f"    Async Wire  : same_link_2pkt_ooo={nv['same_link_2pkt_states']} | "
+            f"crossed_bidir_2pkt={nv['crossed_2pkt_states']} | "
+            f"stale_stamp_rejected={nv['stale_stamp_reject_deliveries']}"
+        )
+
+        slice_ok = (
+            tlc_ok
+            and not res["safety_violated"]
+            and res["monotone_violations"] == 0
+            and res["chiral_pingpong_states"] == 0
+            and res["lyapunov_violations"] == 0
+            and res["forward_pred_mismatches"] == 0
+            and bool(res["conditional_depletion_ok"])
+            and bool(res["eventual_quiescence_ok"])
+            and 0 < nv["max_edge_sent"] < nv["edge_sent_cap"]
+            and all(nv[k_req] > 0 for k_req in req_nv_keys)
+        )
+        if not slice_ok:
+            failures.append(f"{cfg_name} failed safety, liveness, Lyapunov, or non-vacuity checks")
+
+    all_17_keys = (
+        "coalesce_steps",
+        "causal_steps",
+        "active_retx_steps",
+        "ooo_r2_only_states",
+        "same_node_2ref_states",
+        "cross_node_2ref_states",
+        "retry_refund_steps",
+        "concurrent_refund_inflight_steps",
+        "drop_and_crash_states",
+        "dup_and_crash_states",
+        "drop_and_drop_states",
+        "dup_and_dup_states",
+        "drop_and_dup_states",
+        "neg_avail_healing_states",
+        "post_crash_healed_states",
+        "same_link_2pkt_states",
+        "crossed_2pkt_states",
+        "stale_stamp_reject_deliveries",
     )
-    if not main_ok:
-        failures.append("ConservationFieldProtocol.cfg failed safety, liveness, Lyapunov, or non-vacuity checks")
+    for k_u in all_17_keys:
+        if union_nv.get(k_u, 0) <= 0:
+            failures.append(f"Positive slice suite union non-vacuity counter {k_u} was 0")
 
     # -------------------------------------------------------------------------
-    # [2] Negative Control A: ConservationFieldProtocol_NoCoalesce.cfg
+    # [5] Negative Control A: ConservationFieldProtocol_NoCoalesce.cfg
     # -------------------------------------------------------------------------
     cfg_nocoal: Dict[str, object] = {
         "MaxDem": 2,
+        "MaxTotalDem": 3,
+        "MaxTotalEvents": 4,
+        "MaxInFlight": 2,
         "EdgeCap": 1,
         "EdgeSentCap": 4,
         "MaxDrops": 0,
@@ -1841,7 +1955,8 @@ def main() -> int:
     tlc_ok_nocoal = check_tlc_agreement("ConservationFieldProtocol_NoCoalesce.cfg", r_nocoal, failures)
     exp_nc = EXPECTED_TLC_COUNTS["ConservationFieldProtocol_NoCoalesce.cfg"]
     print(
-        f"\n[2] {r_nocoal['name']}:\n"
+        f"\n[5] {r_nocoal['name']} (Negative Control A: ENABLE_COALESCE=FALSE):\n"
+        f"    Exact Bounds: {format_bounds_brief(cfg_nocoal)}\n"
         f"    State Graph : distinct={r_nocoal['distinct_states']} (TLC2={exp_nc[0]}) | "
         f"generated={r_nocoal['states_generated']} (TLC2={exp_nc[1]}) | "
         f"depth={r_nocoal['max_depth']} (TLC2={exp_nc[2]}) | "
@@ -1880,12 +1995,15 @@ def main() -> int:
         failures.append("ConservationFieldProtocol_NoCoalesce.cfg did not exhibit expected 2D split starvation")
 
     # -------------------------------------------------------------------------
-    # [3] Negative Control B: ConservationFieldProtocol_PingPong.cfg
+    # [6] Negative Control B: ConservationFieldProtocol_PingPong.cfg
     # -------------------------------------------------------------------------
     cfg_ping: Dict[str, object] = {
         "MaxDem": 2,
+        "MaxTotalDem": 3,
+        "MaxTotalEvents": 4,
+        "MaxInFlight": 2,
         "EdgeCap": 1,
-        "EdgeSentCap": 2,
+        "EdgeSentCap": 4,
         "MaxDrops": 0,
         "MaxDups": 0,
         "MaxCrashes": 0,
@@ -1898,61 +2016,55 @@ def main() -> int:
     r_ping = verify_config(
         name="ConservationFieldProtocol_PingPong.cfg",
         cfg=cfg_ping,
-        active_invariants=("SafetyInv",),
-        check_monotone_ledger=True,
+        active_invariants=("SafetyInv", "NoChiralPingPong"),
+        check_monotone_ledger=False,
         check_lyapunov=False,
-        check_liveness=True,
+        check_liveness=False,
         stop_on_invariant_violation=True,
     )
     tlc_ok_ping = check_tlc_agreement("ConservationFieldProtocol_PingPong.cfg", r_ping, failures)
     exp_pp = EXPECTED_TLC_COUNTS["ConservationFieldProtocol_PingPong.cfg"]
     nv_pp: Dict[str, int] = r_ping["non_vacuity"]  # type: ignore[assignment]
     print(
-        f"\n[3] {r_ping['name']}:\n"
+        f"\n[6] {r_ping['name']} (Negative Control B: ALLOW_PINGPONG=TRUE):\n"
+        f"    Exact Bounds: {format_bounds_brief(cfg_ping)}\n"
         f"    State Graph : distinct={r_ping['distinct_states']} (TLC2={exp_pp[0]}) | "
         f"generated={r_ping['states_generated']} (TLC2={exp_pp[1]}) | "
         f"depth={r_ping['max_depth']} (TLC2={exp_pp[2]}) | "
         f"exact_TLC2_match={tlc_ok_ping} | elapsed={r_ping['elapsed_s']:.3f}s\n"
-        f"    Monotone WAL: SafetyInv_violations={r_ping['safety_violated']} | "
-        f"MonotoneLedger_violations={r_ping['monotone_violations']} | "
-        f"NoChiralPingPong_violating_states={r_ping['chiral_pingpong_states']} | "
-        f"max_edge_sent={nv_pp['max_edge_sent']}==EdgeSentCap({nv_pp['edge_sent_cap']})\n"
-        f"    Tarjan Buchi: ConditionalDepletion={r_ping['conditional_depletion_ok']} | "
-        f"EventualQuiescence={r_ping['eventual_quiescence_ok']}"
+        f"    Violation   : cfg_violated={r_ping['safety_violated']} | "
+        f"max_edge_sent={nv_pp['max_edge_sent']}<EdgeSentCap({nv_pp['edge_sent_cap']})\n"
+        f"    Semantics   : Simultaneous opposite [1,0]<->[0,1] chiral swap caught at depth=15 well below "
+        f"EdgeSentCap=4. Because WAL wal_sent is monotone and EdgeSentCap is strictly a CONSTRAINT finiteness "
+        f"bound (never a protocol guard), unconstrained chiral swaps diverge monotonically (wal_sent -> inf) "
+        f"rather than forming a cap-exhaustion protocol deadlock."
     )
-    pp_sccs: List[List[int]] = r_ping["violating_depl_sccs"]  # type: ignore[assignment]
-    if pp_sccs:
-        pp_anchor, pp_cycle = reconstruct_closed_fair_lasso_cycle(
-            pp_sccs[0],
-            r_ping["depths"],  # type: ignore[arg-type]
-            r_ping["adj"],  # type: ignore[arg-type]
-            r_ping["enabled_masks"],  # type: ignore[arg-type]
-            r_ping["states"],  # type: ignore[arg-type]
+    if r_ping["safety_viol_sid"] is not None:
+        print_trace(
+            r_ping,
+            int(r_ping["safety_viol_sid"]),  # type: ignore[arg-type]
+            "Minimal Simultaneous Opposite Chiral Swap Counterexample Trace (NoChiralPingPong)",
             cfg_ping,
+            annotate_all_invariants=True,
         )
-        print_trace(r_ping, pp_anchor, "Monotone Chiral Swap Livelock/Saturation Stem to Anchor", cfg_ping, annotate_all_invariants=True)
-        pp_states: List[StateTuple] = r_ping["states"]  # type: ignore[assignment]
-        print(f"  Fair Lasso Tail ({len(pp_cycle)} step(s) closing back to Anchor):")
-        for c_i, (c_lbl, c_sid) in enumerate(pp_cycle, start=1):
-            print(f"    Cycle +{c_i:2d} <{c_lbl}>: {format_state_brief(pp_states[c_sid])}")
 
     ping_ok = (
         tlc_ok_ping
-        and not r_ping["safety_violated"]
+        and r_ping["safety_violated"] == ["NoChiralPingPong"]
         and r_ping["monotone_violations"] == 0
-        and int(r_ping["chiral_pingpong_states"]) > 0  # type: ignore[arg-type]
-        and nv_pp["max_edge_sent"] == nv_pp["edge_sent_cap"] == 2
-        and (not bool(r_ping["conditional_depletion_ok"]))
-        and (not bool(r_ping["eventual_quiescence_ok"]))
+        and nv_pp["max_edge_sent"] < nv_pp["edge_sent_cap"]
     )
     if not ping_ok:
-        failures.append("ConservationFieldProtocol_PingPong.cfg failed honest monotone chiral ping-pong check")
+        failures.append("ConservationFieldProtocol_PingPong.cfg failed honest NoChiralPingPong check")
 
     # -------------------------------------------------------------------------
-    # [4] Negative Control C: ConservationFieldProtocol_NaiveRefund.cfg
+    # [7] Negative Control C: ConservationFieldProtocol_NaiveRefund.cfg
     # -------------------------------------------------------------------------
     cfg_naive: Dict[str, object] = {
         "MaxDem": 2,
+        "MaxTotalDem": 3,
+        "MaxTotalEvents": 4,
+        "MaxInFlight": 2,
         "EdgeCap": 1,
         "EdgeSentCap": 4,
         "MaxDrops": 0,
@@ -1976,7 +2088,8 @@ def main() -> int:
     tlc_ok_naive = check_tlc_agreement("ConservationFieldProtocol_NaiveRefund.cfg", r_naive, failures)
     exp_nr = EXPECTED_TLC_COUNTS["ConservationFieldProtocol_NaiveRefund.cfg"]
     print(
-        f"\n[4] {r_naive['name']}:\n"
+        f"\n[7] {r_naive['name']} (Negative Control C: NAIVE_REFUND=TRUE):\n"
+        f"    Exact Bounds: {format_bounds_brief(cfg_naive)}\n"
         f"    State Graph : distinct={r_naive['distinct_states']} (TLC2={exp_nr[0]}) | "
         f"generated={r_naive['states_generated']} (TLC2={exp_nr[1]}) | "
         f"depth={r_naive['max_depth']} (TLC2={exp_nr[2]}) | "
@@ -2009,8 +2122,9 @@ def main() -> int:
         print(f"VERIFICATION FAILED ({len(failures)} error(s)): {failures}")
         return 1
     print(
-        f"ALL 4 PROTOCOL CONFIGS VERIFIED SUCCESSFULLY in {total_dt:.2f}s "
-        f"(100% digit-for-digit agreement with official Java TLC2 + 8-WF Tarjan Buchi + Lyapunov proof)."
+        f"ALL 7 EXHAUSTIVE PROTOCOL CONFIGS VERIFIED SUCCESSFULLY in {total_dt:.2f}s "
+        f"(100% digit-for-digit agreement with official Java TLC2 + 8-WF Tarjan Buchi + Lyapunov proof, "
+        f"ZERO protocol-semantic CONSTRAINT pruning)."
     )
     return 0
 

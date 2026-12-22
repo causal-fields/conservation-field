@@ -21,9 +21,12 @@
 (*        epoch' = epoch + 1 strictly dominates at arbitrary scale.        *)
 (*   3. Purely Local Per-Edge Flow Control & Local Retransmission:         *)
 (*        Protocol actions inspect ONLY node-local state (unacked_ctrl,    *)
-(*        tx_pkt, wal_sent - obs_recv < EdgeCap, wal_sent < EdgeSentCap),  *)
-(*        never reading global InFlight cardinality or remote variables.   *)
-(*        DropPacket touches ONLY InFlight and drops (zero local oracle).  *)
+(*        tx_pkt, wal_sent - obs_recv < EdgeCap) with ZERO artificial      *)
+(*        protocol transfer cap, never reading global InFlight cardinality *)
+(*        or remote variables. Finite model-checking bounds (MaxTotalDem,  *)
+(*        MaxTotalEvents, MaxInFlight, EdgeSentCap) live strictly inside   *)
+(*        WireBufferConstraint (CONSTRAINT) with ZERO protocol-semantic    *)
+(*        predicates. DropPacket touches ONLY InFlight and drops.          *)
 (*        ClientRefund runs concurrently with in-flight packets/transfers  *)
 (*        without reading any ghost/oracle variable.                       *)
 (*   4. Coupled 2D Complementary Coalescence + Strict-DAG Orientation:     *)
@@ -41,8 +44,11 @@ EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS
     MaxDem,           \* Per-node cumulative bundle demand bound
-    EdgeCap,          \* Local per-(edge, dim) unacknowledged transfer bound
-    EdgeSentCap,      \* Local per-(edge, dim) cumulative sent bound for finite model checking
+    MaxTotalDem,      \* Model-checking CONSTRAINT bound on total cluster demands (dem[1] + dem[2])
+    MaxTotalEvents,   \* Model-checking CONSTRAINT bound on total demands + refunds (dem[1] + dem[2] + refunds)
+    MaxInFlight,      \* Model-checking CONSTRAINT bound on wire buffer set size Cardinality(InFlight)
+    EdgeCap,          \* Local per-(edge, dim) unacknowledged flow-control window
+    EdgeSentCap,      \* Model-checking CONSTRAINT bound on cumulative wal_sent[i][j][d] (never in action guards)
     MaxDrops,         \* Network packet-loss budget
     MaxDups,          \* Network duplicate-delivery / RPC-retry budget
     MaxCrashes,       \* Node crash/reboot budget (wipes RAM recv & echo snapshots)
@@ -54,6 +60,9 @@ CONSTANTS
 
 ASSUME
     /\ MaxDem \in Nat \ {0}
+    /\ MaxTotalDem \in Nat \ {0}
+    /\ MaxTotalEvents \in Nat \ {0}
+    /\ MaxInFlight \in Nat \ {0}
     /\ EdgeCap \in Nat \ {0}
     /\ EdgeSentCap \in Nat \ {0}
     /\ MaxDrops \in Nat
@@ -436,10 +445,9 @@ ConsumeBundle(i) ==
         oracle_refunded, wal_returned_hist, wal_sent_hist
        >>
 
-\* Helper: purely local per-edge transfer debit + packet emission (never reads InFlight!).
+\* Helper: purely local per-edge transfer debit + packet emission (never reads InFlight or EdgeSentCap!).
 LocalEdgeFlowReady(i, j, d) ==
-    /\ wal_sent[i][j][d] - obs_recv[i][j][d] < EdgeCap
-    /\ wal_sent[i][j][d] < EdgeSentCap
+    wal_sent[i][j][d] - obs_recv[i][j][d] < EdgeCap
 
 ExecuteTransfer(i, j, d) ==
     /\ LocalEdgeFlowReady(i, j, d)
@@ -752,33 +760,18 @@ RetryRefundRPC(i, r_id) ==
 -----------------------------------------------------------------------------
 (* Model-Checking State-Space Finiteness Constraint, Stuttering & Fairness *)
 
-\* Explicit TLC state-space finiteness constraint (NEVER read by any protocol action guard!):
-\* Bounds total environment demand arrivals to TotalInit + 1 (= 3 bundles across the 2-bundle
-\* cluster) and bounds simultaneous distinct packets in the asynchronous channel buffer to 2
-\* (preserving both same-link 2-packet out-of-order flights and crossed bidirectional flights).
-PacketUnabsorbed(m) ==
-    LET dst == m.p_dst
-        src == m.p_src
-    IN  \/ StampGT(m.p_stamp, obs_stamp[dst][src])
-        \/ \E d \in Dims : m.p_s[d] > recv[dst][src][d]
-        \/ /\ m.p_stamp = obs_stamp[dst][src]
-           /\ \/ \E d \in Dims : m.p_r[d] > obs_recv[dst][src][d]
-              \/ /\ unacked_ctrl[dst][src]
-                 /\ StampGE(m.p_ack_stamp, tx_pkt[dst][src].p_stamp)
-                 /\ \A d \in Dims : m.p_r[d] = wal_sent[dst][src][d]
-
+\* Explicit TLC model-checking state-space finiteness CONSTRAINT (NEVER read by any protocol action guard!):
+\* Contains strictly pure event-count and set-cardinality finiteness bounds with ZERO protocol-semantic
+\* predicates (zero references to unacked_ctrl, tx_pkt, obs_stamp, obs_recv, recv, epoch, or NodeStamp):
+\*   1. dem[1] + dem[2] <= MaxTotalDem               (environment demand arrival count bound)
+\*   2. (dem[1] + dem[2]) + refunds <= MaxTotalEvents (environment demand + refund event count bound)
+\*   3. Cardinality(InFlight) <= MaxInFlight         (asynchronous wire set cardinality bound)
+\*   4. wal_sent[i][j][d] <= EdgeSentCap             (per-(edge, dim) cumulative transfer finiteness bound)
 WireBufferConstraint ==
-    /\ dem[1] + dem[2] <= TotalInit(1) + 1
-    /\ (dem[1] + dem[2]) + refunds <= TotalInit(1) + 2
-    /\ Cardinality(InFlight) <= 2
-    /\ (Cardinality(InFlight) = 2) =>
-        /\ \A m \in InFlight : PacketUnabsorbed(m)
-        /\ \A m \in InFlight : m.p_stamp[1] = epoch[m.p_src]
-        /\ \E m \in InFlight : ~StampGT(NodeStamp(m.p_src), m.p_stamp)
-        /\ \/ \E i \in Nodes :
-                /\ \A m \in InFlight : m.p_src = i
-                /\ \E m1, m2 \in InFlight : m1.p_req_ack /\ ~m2.p_req_ack
-           \/ \A m \in InFlight : ~StampGT(NodeStamp(m.p_src), m.p_stamp)
+    /\ dem[1] + dem[2] <= MaxTotalDem
+    /\ (dem[1] + dem[2]) + refunds <= MaxTotalEvents
+    /\ Cardinality(InFlight) <= MaxInFlight
+    /\ \A i, j \in Nodes, d \in Dims : wal_sent[i][j][d] <= EdgeSentCap
 
 \* Per-node / per-action protocol transition relations for honest per-node weak fairness.
 NodeProgress(i) ==
@@ -856,15 +849,15 @@ ValidStampType(st) ==
     /\ st[1] \in (-1)..MaxCrashes
     /\ st[2] \in 0..1
     /\ st[3] \in 0..MaxDem
-    /\ st[4] \in 0..(4 * MaxCounterBound + 2 * EdgeSentCap)
+    /\ st[4] \in Nat
 
 ValidPacketType(m) ==
     /\ m.p_src \in Nodes
     /\ m.p_dst \in Nodes
     /\ m.p_src /= m.p_dst
     /\ \A d \in Dims :
-        /\ m.p_s[d] \in 0..EdgeSentCap
-        /\ m.p_r[d] \in 0..EdgeSentCap
+        /\ m.p_s[d] \in Nat
+        /\ m.p_r[d] \in Nat
         /\ m.p_a[d] \in (-MaxCounterBound)..MaxCounterBound
     /\ m.p_dem \in 0..MaxDem
     /\ m.p_pend \in 0..MaxDem
@@ -896,8 +889,8 @@ TypeOK ==
         /\ unacked_ctrl[i][j] \in BOOLEAN
         /\ (i /= j /\ unacked_ctrl[i][j]) => ValidPacketType(tx_pkt[i][j])
         /\ \A d \in Dims :
-            /\ wal_sent[i][j][d] \in 0..EdgeSentCap
-            /\ recv[i][j][d] \in 0..EdgeSentCap
+            /\ wal_sent[i][j][d] \in Nat
+            /\ recv[i][j][d] \in Nat
     /\ \A m \in InFlight : ValidPacketType(m)
     /\ drops \in 0..MaxDrops
     /\ dups \in 0..MaxDups

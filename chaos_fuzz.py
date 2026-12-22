@@ -349,6 +349,32 @@ def audit_wire_negative():
     return 7
 
 
+def audit_refund_rejections():
+    sc = dict(exp.SCENARIOS[1], N=2, Q=4, partition=None, clocks=[(0., 1.)] * 2)
+    rejected = 0
+    for cls in (af.ConservationFieldV3, af.ReversibleCentralLock):
+        sim = ChaosSim(sc, cls.__name__, cls, 1)
+        b = sim.mech
+        for rid in range(2):
+            sim.arrive(rid, 0)
+        assert sim.sold == 2
+        for seller, order in ((1, (0, 1)), (0, None), (0, (0, 0)), (0, (0, 3))):
+            assert b.refund(seller, 1, order) is False
+            rejected += 1
+        assert sim.refunded == 0
+        assert b.refund(0, 1, (0, 1)) is True
+        b.on_crash(0)
+        b.on_restart(0)
+        assert b.refund(0, 1, (0, 1)) is True
+        for refund_id, order in ((2, (0, 1)), (1, (0, 2)), (1, (1, 1))):
+            assert b.refund(0, refund_id, order) is False
+            rejected += 1
+        assert sim.refunded == 1 and not sim.refund_dups_applied
+        assert not any(b.final_check().values()) and not sim.over and not sim.nviol
+        assert sim.wire_checked == sim.pkts
+    return rejected
+
+
 def ledger_snapshot_v3(sim):
     b = sim.mech
     return json.dumps(
@@ -998,6 +1024,9 @@ def main():
     n_wire_neg = audit_wire_negative()
     print('PASS Zero-Time Wire negative cases: %d/%d invalid payloads rejected' % (n_wire_neg, n_wire_neg))
 
+    rejected = audit_refund_rejections()
+    print('PASS V3 and CentralLock invalid refunds rejected=%d/%d, reboot retries idempotent, '
+          'oversells=0 double_credits=0' % (rejected, rejected))
     tr_ev, tr_xf, tr_ref, tr_dup, n_clk = audit_causal_replay_invariance()
     print(
         'PASS Causal Trace Replay Invariance (with refunds): events=%d transfers=%d refunded=%d '
@@ -1275,6 +1304,10 @@ def main():
         % (len(unsold_regress), len(worlds_out), unsold_regress, len(fr_regress), len(worlds_out), fr_regress,
            exp.f_pct(pf2), exp.f_pct(pf3), 100 * pband, u2_sum, u3_sum, dups_sent)
     )
+    for key in fr_regress:
+        part_b_failures.append((key, 'ConservationFieldV3', MASTER_SEED, ['FR > V2.2 + 2 sigma'], None))
+    for key in unsold_regress:
+        part_b_failures.append((key, 'ConservationFieldV3', MASTER_SEED, ['unsold > V2.2 + 1'], None))
     if pf3 - pf2 > pband or u3_sum > u2_sum + len(worlds_out):
         part_b_failures.append(('PartB', 'ConservationFieldV3', 'all', ['aggregate_regression_vs_v2.2'], None))
 

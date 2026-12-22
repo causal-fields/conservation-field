@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -872,4 +873,258 @@ func TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse(t *testing.T) {
 		}
 		t.Logf("immediate low-water PL pulse flushed on UDP in %s (< 50ms Wake interval)", elapsed.Round(time.Microsecond))
 	})
+}
+
+func TestSingleKeyAlreadyRangedRTTJumpReconverges(t *testing.T) {
+	// Edge starts at low LAN RTT (6ms = 3ms one-way) at rate=2.5 (8ms step),
+	// ranges successfully (ranged==true, w<5), then network RTT suddenly jumps
+	// to 300ms (150ms one-way, ~37.5 steps). The already-ranged edge must detect
+	// probe expiry, drop back to local-step exponential backoff (16->32->64),
+	// re-range the 300ms RTT, and converge transfers with 0 oversell/leak and
+	// 100% Zero-Time Wire.
+	const (
+		count      = 2
+		initial    = 40
+		lanOneWay  = 3 * time.Millisecond
+		wanOneWay  = 150 * time.Millisecond
+		hotspotOps = 60
+	)
+	privs, pubs := testWireKeys(t, count)
+	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(t, err)
+	conns := make([]*net.UDPConn, count)
+	addrs := make([]*net.UDPAddr, count)
+	nodes := make([]*Node, count)
+	dirs := make([]string, count)
+	for i := range count {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		conns[i] = c
+		addrs[i] = c.LocalAddr().(*net.UDPAddr)
+		dirs[i] = scratch(t)
+		n, err := Open(Config{
+			ID:        i,
+			N:         count,
+			Initial:   initial,
+			Dir:       dirs[i],
+			Mode:      ModeGroupCommit,
+			Bootstrap: true,
+			ClusterID: clusterTestID,
+			WireKey:   privs[i],
+			WirePeers: pubs,
+		})
+		check(t, err)
+		nodes[i] = n
+	}
+
+	var oneWay atomic.Int64
+	oneWay.Store(int64(lanOneWay))
+	var captured, bad atomic.Int64
+	var relayWG sync.WaitGroup
+	relayDone := make(chan struct{})
+	relayWG.Go(func() {
+		buf := make([]byte, 2048)
+		for {
+			sz, _, err := relay.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			raw := slices.Clone(buf[:sz])
+			captured.Add(1)
+			if sz != PacketDatagramSize {
+				bad.Add(1)
+				continue
+			}
+			m, err := ZeroTimeWire(raw[:sz-WireTagSize], count)
+			if err != nil {
+				bad.Add(1)
+				continue
+			}
+			to := addrs[m.To]
+			delay := time.Duration(oneWay.Load())
+			relayWG.Go(func() {
+				select {
+				case <-time.After(delay):
+					_, _ = relay.WriteToUDP(raw, to)
+				case <-relayDone:
+				}
+			})
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var nodeWG sync.WaitGroup
+	relayRoutes := []*net.UDPAddr{relay.LocalAddr().(*net.UDPAddr)}
+	for i, n := range nodes {
+		nodeWG.Go(func() {
+			if err := n.RunUDP(ctx, conns[i], relayRoutes, 2.5); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("node %d RunUDP: %v", i, err)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		cancel()
+		nodeWG.Wait()
+		close(relayDone)
+		_ = relay.Close()
+		relayWG.Wait()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		for _, n := range nodes {
+			_ = n.Close()
+		}
+	})
+
+	edgeInfo := func(n *Node, peer int) (ranged bool, w, cycle float64, backoff int64) {
+		check(t, n.do(func(e *engine) error {
+			b := &e.edges[peer]
+			ranged, w, cycle, backoff = b.ranged, b.w, b.cycle, b.backoff
+			return nil
+		}))
+		return
+	}
+
+	// Phase 1: Range on low LAN RTT (~6ms) with active demand cycle.
+	var nextID int64
+	acked := 0
+	for range 5 {
+		nextID++
+		check(t, nodes[0].Consume(nextID, 1))
+		acked++
+		nextID++
+		check(t, nodes[1].Consume(nextID, 1))
+		acked++
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	var lanW0, lanW1 float64
+	for {
+		r0, w0, c0, _ := edgeInfo(nodes[0], 1)
+		r1, w1, c1, _ := edgeInfo(nodes[1], 0)
+		if r0 && r1 && c0 > 0 && c1 > 0 && w0 < 5 && w1 < 5 {
+			lanW0, lanW1 = w0, w1
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("LAN ranging did not converge: edge0=(ranged=%v w=%.2f cycle=%.2f) edge1=(ranged=%v w=%.2f cycle=%.2f)", r0, w0, c0, r1, w1, c1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Phase 2: Sudden RTT jump from 6ms to 300ms.
+	jumpAt := time.Now()
+	oneWay.Store(int64(wanOneWay))
+	var sawUnranged, sawBackoff bool
+	var wanW0, wanW1 float64
+	deadline = time.Now().Add(12 * time.Second)
+	for {
+		r0, w0, _, bo0 := edgeInfo(nodes[0], 1)
+		r1, w1, _, bo1 := edgeInfo(nodes[1], 0)
+		if !r0 || !r1 {
+			sawUnranged = true
+		}
+		if bo0 > unrangedBackoff || bo1 > unrangedBackoff {
+			sawBackoff = true
+		}
+		if sawUnranged && sawBackoff && r0 && r1 && w0 >= 20 && w1 >= 20 {
+			wanW0, wanW1 = w0, w1
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("already-ranged edge failed to re-range after 300ms RTT jump: sawUnranged=%v sawBackoff=%v edge0=(ranged=%v w=%.2f bo=%d) edge1=(ranged=%v w=%.2f bo=%d)",
+				sawUnranged, sawBackoff, r0, w0, bo0, r1, w1, bo1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rerangeDur := time.Since(jumpAt)
+
+	// Phase 3: Drive hotspot transfers on node 0 across the 300ms RTT link, then drain all 80 units.
+	hotspotStart := time.Now()
+	node0Sales := 5
+	deadline = time.Now().Add(12 * time.Second)
+	for node0Sales < hotspotOps {
+		if time.Now().After(deadline) {
+			s0, _ := nodes[0].State()
+			s1, _ := nodes[1].State()
+			t.Fatalf("post-jump 300ms hotspot stalled at %d/%d: s0=%+v s1=%+v", node0Sales, hotspotOps, s0, s1)
+		}
+		nextID++
+		if err := nodes[0].Consume(nextID, 1); err == nil {
+			node0Sales++
+			acked++
+		} else if !errors.Is(err, ErrQuota) {
+			t.Fatal(err)
+		} else {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	hotspotDur := time.Since(hotspotStart)
+
+	totalStock := count * initial
+	for acked < totalStock {
+		if time.Now().After(deadline) {
+			t.Fatalf("post-jump 300ms drain stalled at %d/%d", acked, totalStock)
+		}
+		for i, n := range nodes {
+			st, err := n.State()
+			check(t, err)
+			for range st.Available {
+				nextID++
+				if err := n.Consume(nextID, 1); err == nil {
+					acked++
+				} else if !errors.Is(err, ErrQuota) {
+					t.Fatalf("node %d consume: %v", i, err)
+				}
+			}
+		}
+		if acked < totalStock {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	for {
+		s0, err := nodes[0].State()
+		check(t, err)
+		s1, err := nodes[1].State()
+		check(t, err)
+		if s0.Sent[1] == s1.Recv[0] && s1.Sent[0] == s0.Recv[1] {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("post-jump in-flight transfers did not settle: s0=%+v s1=%+v", s0, s1)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for i, n := range nodes {
+		nextID++
+		if err := n.Consume(nextID, 1); !errors.Is(err, ErrQuota) {
+			t.Fatalf("node %d oversold after exhaustion: %v", i, err)
+		}
+		if n.Wire.AuthRejected.Load() != 0 || n.Wire.Rejected.Load() != 0 {
+			t.Fatalf("node %d unexpected wire rejections: auth=%d wire=%d", i, n.Wire.AuthRejected.Load(), n.Wire.Rejected.Load())
+		}
+	}
+	cancel()
+	nodeWG.Wait()
+	s0, err := nodes[0].State()
+	check(t, err)
+	s1, err := nodes[1].State()
+	check(t, err)
+	for i, n := range nodes {
+		check(t, n.Close())
+		l, err := AuditWAL(dirs[i], i, count, initial)
+		check(t, err)
+		st := []State{s0, s1}[i]
+		if l.Consumed != st.Consumed || !slices.Equal(l.Sent, st.Sent) {
+			t.Fatalf("node %d WAL mismatch: disk=%+v state=%+v", i, l, st)
+		}
+	}
+	transfers := s0.Sent[1] + s1.Sent[0]
+	if transfers < hotspotOps-initial || s0.Consumed+s1.Consumed != int64(totalStock) {
+		t.Fatalf("transfers=%d consumed=%d+%d", transfers, s0.Consumed, s1.Consumed)
+	}
+	if bad.Load() != 0 || captured.Load() == 0 {
+		t.Fatalf("ZeroTimeWire failed: captured=%d bad=%d", captured.Load(), bad.Load())
+	}
+	t.Logf("LAN(6ms w=%.1f/%.1f) -> WAN(300ms) RTT jump re-ranged in %s (w=%.1f/%.1f), served %d hotspot sales in %s: total=%d/%d transfers=%d ZeroTimeWire=%d/%d oversell=0 leak=0",
+		lanW0, lanW1, rerangeDur.Round(time.Millisecond), wanW0, wanW1, hotspotOps, hotspotDur.Round(time.Millisecond), s0.Consumed+s1.Consumed, totalStock, transfers, captured.Load(), captured.Load())
 }

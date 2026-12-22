@@ -546,11 +546,10 @@ type mkEngine struct {
 	need         []int64
 	recv         [][]int64 // volatile: max of each peer's cumulative Sent
 	q            uint64
-	step         int64
-	syncs        int64
-	peers        []mkPeer
-	healingPeers int
-	stats        MKStats
+	step    int64
+	syncs   int64
+	peers   []mkPeer
+	stats   MKStats
 	// The claim plan, recomputed every tick after fill.
 	rank                int64
 	claimNeed, holdNeed map[uint32]int64
@@ -575,7 +574,6 @@ func newMKEngine(c MKConfig, l MKLedger, syncs int64) *mkEngine {
 			// cumulative Sent to this incarnation, availability under-reports.
 			e.peers[j].healing = true
 			e.peers[j].healed = map[uint32]struct{}{}
-			e.healingPeers++
 		}
 	}
 	for _, id := range l.Queue {
@@ -664,18 +662,17 @@ func (e *mkEngine) plan() {
 	clear(e.claimNeed)
 	clear(e.holdNeed)
 	e.rank = 0
-	if e.healingPeers > 0 {
-		for _, o := range e.backlog {
-			for _, g := range o.Legs {
-				e.holdNeed[g.Key] += g.Qty
-			}
-		}
-		return
-	}
 	cum := map[uint32]int64{}
 	for _, o := range e.backlog {
-		infeasible, unknown := false, false
+		deficit, infeasible, unknown := false, false, false
 		for _, g := range o.Legs {
+			// Skip any bundle touching a deficit key (Avail < 0 from an
+			// unhealed peer) so deficit keys never pull or distort rank until
+			// healed, while non-deficit keys participate normally.
+			if e.Avail(g.Key) < 0 {
+				deficit = true
+				break
+			}
 			if cum[g.Key]+g.Qty <= e.pool(g.Key) {
 				continue
 			}
@@ -686,7 +683,7 @@ func (e *mkEngine) plan() {
 			}
 		}
 		switch {
-		case infeasible:
+		case deficit, infeasible:
 		case unknown:
 			for _, g := range o.Legs {
 				e.holdNeed[g.Key] += g.Qty
@@ -710,18 +707,17 @@ func better(rank int64, id int, otherRank int64, other int) bool {
 }
 
 // allocateGrants distributes shareable stock per contested key in strict
-// (rank, nodeID) priority order across all peers and this node's own feasible
-// claim, rather than in peer-index loop order. Gifts are suppressed while any
-// peer is healing because local availability is then incomplete.
+// (rank, nodeID) priority order across all healed peers and this node's own
+// feasible claim, rather than in peer-index loop order. Gifts are suppressed
+// per-peer only while that peer's edge is still healing; unhealed Recv from
+// another peer only conservatively underestimates Avail, so granting to healed
+// peers preserves exact conservation.
 func (e *mkEngine) allocateGrants() [][]Leg {
 	grants := make([][]Leg, e.N)
-	if e.healingPeers > 0 {
-		return grants
-	}
 	var active []uint32
 	seen := make([]bool, e.Keys)
 	for j := range e.N {
-		if j == e.ID {
+		if j == e.ID || e.peers[j].healing {
 			continue
 		}
 		for k := range e.peers[j].demKeys {
@@ -744,7 +740,7 @@ func (e *mkEngine) allocateGrants() [][]Leg {
 		}
 		claimants = claimants[:0]
 		for j := range e.N {
-			if j == e.ID {
+			if j == e.ID || e.peers[j].healing {
 				continue
 			}
 			p := &e.peers[j]
@@ -946,7 +942,6 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 	}
 	if p.healing && current && echoed && uint64(len(p.healed)) >= f.Cover {
 		p.healing, p.healed = false, nil
-		e.healingPeers--
 	}
 	if current {
 		if echoed && f.AQ != 0 && f.AQ == p.probeQ {

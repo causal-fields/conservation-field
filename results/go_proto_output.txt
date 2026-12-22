@@ -1,36 +1,39 @@
 === RUN   TestMultiProcessUDPHotspotAndSigkill
 === RUN   TestMultiProcessUDPHotspotAndSigkill/A_hotspot
-    cluster_test.go:378: hotspot 0 -> 3, 55 ACKs each vs initial 40 each
-    cluster_test.go:368: processes=5 ACK/WAL=200/200 transfers(units)=219 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=588/588 forwarded=588 dropped=32 duplicates=32 reordered=16 partitioned=0
+    cluster_test.go:379: hotspot 0 -> 3, 55 ACKs each vs initial 40 each
+    cluster_test.go:369: processes=5 ACK/WAL=200/200 transfers(units)=279 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=731/731 forwarded=737 dropped=38 duplicates=44 reordered=25 partitioned=0
 === RUN   TestMultiProcessUDPHotspotAndSigkill/B_kill_importer
-    cluster_test.go:424: SIGKILL PID=33400 new_PID=33403 epoch=1->2 prekill_sales=48 in_flight_at_kill=5 reboot_balance=-12 recv=[0 0 0] -> [0 33 5]
-    cluster_test.go:368: processes=3 ACK/WAL=108/108 transfers(units)=65 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=155/155 forwarded=146 dropped=6 duplicates=6 reordered=25 partitioned=9
+    cluster_test.go:425: SIGKILL PID=14547 new_PID=14595 epoch=1->2 prekill_sales=48 in_flight_at_kill=4 reboot_balance=-12 recv=[0 0 0] -> [0 24 0]
+    cluster_test.go:369: processes=3 ACK/WAL=108/108 transfers(units)=42 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=132/132 forwarded=122 dropped=7 duplicates=7 reordered=18 partitioned=8
 === RUN   TestMultiProcessUDPHotspotAndSigkill/C_partition_skew
-    cluster_test.go:455: 2.5x vs 0.4x, hotspot 0 -> 1, 25ms client gap, partition availability=32/32, before drain=116/116 (100.00%)
-    cluster_test.go:368: processes=2 ACK/WAL=160/160 transfers(units)=126 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=179/179 forwarded=167 dropped=1 duplicates=0 reordered=6 partitioned=11
+    cluster_test.go:456: 2.5x vs 0.4x, hotspot 0 -> 1, 25ms client gap, partition availability=32/32, before drain=116/116 (100.00%)
+    cluster_test.go:369: processes=2 ACK/WAL=160/160 transfers(units)=124 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=189/189 forwarded=182 dropped=1 duplicates=0 reordered=3 partitioned=6
 === NAME  TestMultiProcessUDPHotspotAndSigkill
-    cluster_test.go:463: ZeroTimeWire audited node-originated datagrams=922
---- PASS: TestMultiProcessUDPHotspotAndSigkill (8.43s)
-    --- PASS: TestMultiProcessUDPHotspotAndSigkill/A_hotspot (2.79s)
-    --- PASS: TestMultiProcessUDPHotspotAndSigkill/B_kill_importer (1.28s)
-    --- PASS: TestMultiProcessUDPHotspotAndSigkill/C_partition_skew (4.03s)
+    cluster_test.go:464: ZeroTimeWire audited node-originated datagrams=1052
+--- PASS: TestMultiProcessUDPHotspotAndSigkill (8.33s)
+    --- PASS: TestMultiProcessUDPHotspotAndSigkill/A_hotspot (3.07s)
+    --- PASS: TestMultiProcessUDPHotspotAndSigkill/B_kill_importer (1.19s)
+    --- PASS: TestMultiProcessUDPHotspotAndSigkill/C_partition_skew (3.72s)
 === RUN   TestWANHighRTTRangingConvergence
-    cluster_test.go:639: WAN 300ms RTT at rate=2.5 converged & served 48 hotspot sales in 1.361s: total=60/60 transfers=29 oversell=0 leak=0
+    cluster_test.go:640: WAN 300ms RTT at rate=2.5 converged & served 48 hotspot sales in 1.358s: total=60/60 transfers=29 oversell=0 leak=0
 --- PASS: TestWANHighRTTRangingConvergence (1.48s)
 === RUN   TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse
 === RUN   TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse/A_spoof_rejection_and_direct_routes
-    cluster_test.go:816: direct 3-peer routes: auth_rejected=4 spoofed(Epoch=999999,S=1000000)->minted=0 deafened=false sold=45/45 recv0=[0 15 15]
+    cluster_test.go:817: direct 3-peer routes: auth_rejected=4 spoofed(Epoch=999999,S=1000000)->minted=0 deafened=false sold=45/45 recv0=[0 14 15]
 === RUN   TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse/B_low_water_immediate_pulse
-    cluster_test.go:873: immediate low-water PL pulse flushed on UDP in 4.162ms (< 50ms Wake interval)
---- PASS: TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse (0.33s)
-    --- PASS: TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse/A_spoof_rejection_and_direct_routes (0.29s)
-    --- PASS: TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse/B_low_water_immediate_pulse (0.03s)
+    cluster_test.go:874: immediate low-water PL pulse flushed on UDP in 3.264ms (< 50ms Wake interval)
+--- PASS: TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse (0.22s)
+    --- PASS: TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse/A_spoof_rejection_and_direct_routes (0.21s)
+    --- PASS: TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse/B_low_water_immediate_pulse (0.02s)
+=== RUN   TestSingleKeyAlreadyRangedRTTJumpReconverges
+    cluster_test.go:1128: LAN(6ms w=1.2/1.0) -> WAN(300ms) RTT jump re-ranged in 910ms (w=38.0/38.0), served 60 hotspot sales in 630ms: total=80/80 transfers=54 ZeroTimeWire=244/244 oversell=0 leak=0
+--- PASS: TestSingleKeyAlreadyRangedRTTJumpReconverges (1.76s)
 === RUN   TestCryptoValidChainFenceCloseout
     crypto_contract_test.go:120: valid chain: 4 receipts (consume o101/o102/o103, release o101) seq=4 tip=6cc3660224c8..
     crypto_contract_test.go:122: fence quorum 3-of-5 operators, closeout quorum 3-of-5, 4 peer-signed send proofs
     crypto_contract_test.go:124: closeout: Initial=30 +ToDead=10 -FromDead=4 -FinalConsumed=14 +FinalReturned=5 => Remaining=27 ExactSafeReissue=27
     crypto_contract_test.go:126: offline audit PASS: 14 Ed25519 signatures verified, oversell=0, overlap=0
---- PASS: TestCryptoValidChainFenceCloseout (0.05s)
+--- PASS: TestCryptoValidChainFenceCloseout (0.04s)
 === RUN   TestCryptoTamperRejected
     crypto_contract_test.go:140:   REJECTED tampered Qty 3->30 on o102                       -> invalid Ed25519 signature: receipt 1 (seq 2 order 102)
     crypto_contract_test.go:141:   REJECTED tampered OrderID o103->o999                      -> invalid Ed25519 signature: receipt 3 (seq 4 order 999)
@@ -44,7 +47,7 @@
     crypto_contract_test.go:164:   REJECTED tampered closeout FinalConsumed                  -> closeout: invalid Ed25519 signature: operator 2
     crypto_contract_test.go:167:   REJECTED quorum-signed closeout contradicting chain       -> closeout proof inconsistent with signed evidence: FinalConsumed/FinalReturned/FinalSeq/ChainTip disagree with node-signed receipts
     crypto_contract_test.go:172:   REJECTED tampered send proof inside closeout              -> closeout: invalid Ed25519 signature: operator 2
---- PASS: TestCryptoTamperRejected (0.03s)
+--- PASS: TestCryptoTamperRejected (0.04s)
 === RUN   TestCryptoForgeryAndQuorumRejected
     crypto_contract_test.go:188:   REJECTED forged (bit-flipped) Ed25519 signature           -> invalid Ed25519 signature: receipt 1 (seq 2 order 102)
     crypto_contract_test.go:191:   REJECTED missing signature                                -> invalid Ed25519 signature: receipt 0 (seq 1 order 101)
@@ -61,7 +64,7 @@
     crypto_contract_test.go:226:   REJECTED survivor omits FromDead proof                    -> closeout proof inconsistent with signed evidence: need ToDead and FromDead proofs from all 2 survivors
     crypto_contract_test.go:229:   REJECTED closeout bound to another fence                  -> closeout proof inconsistent with signed evidence: closeout not bound to fence
     crypto_contract_test.go:235:   REJECTED closeout duplicate signer faking quorum          -> closeout: fence/closeout quorum not met by distinct valid signers: unknown or duplicate signer 2
---- PASS: TestCryptoForgeryAndQuorumRejected (0.03s)
+--- PASS: TestCryptoForgeryAndQuorumRejected (0.05s)
 === RUN   TestCryptoZombieResurrectionCompensation
     crypto_contract_test.go:291: non-final closeout: Remaining=27 ExactSafeReissue=0 ExposureBound=12
     crypto_contract_test.go:292: contingent chain (node0): o301 5, o302 4, release o302, o303 6 => used U=11 <= E=12
@@ -79,7 +82,7 @@
     crypto_contract_test.go:321:   REJECTED contingent use 13 > ExposureBound 12             -> closeout proof inconsistent with signed evidence: contingent use 13 > exposure 12
     crypto_contract_test.go:324:   REJECTED contingent chain rooted at another fence         -> contingent chain: broken or replayed receipt hash chain: receipt 0 seq 1 does not link to seq 0
     crypto_contract_test.go:332:   REJECTED genuine zombie net 28 > Remaining 27             -> zombie receipts exceed proven capacity: zombie net 28 > remaining 27
---- PASS: TestCryptoZombieResurrectionCompensation (0.10s)
+--- PASS: TestCryptoZombieResurrectionCompensation (0.16s)
 === RUN   TestCryptoContractNegatives
     crypto_contract_test.go:351:   REJECTED contingent sales by survivor node1               -> closeout proof inconsistent with signed evidence: contingent sales by node 1 epoch 1, fence names 0 epoch 1
     crypto_contract_test.go:352:   REJECTED contingent sales by rebooted recipient epoch 2   -> closeout proof inconsistent with signed evidence: contingent sales by node 0 epoch 2, fence names 0 epoch 1
@@ -99,7 +102,7 @@
     crypto_contract_test.go:434:   REJECTED chain consumed total past 2^64                   -> signed counters overflow: receipt 1 consumed total
     crypto_contract_test.go:451:   REJECTED release with mismatched quantity                 -> broken or replayed receipt hash chain: receipt 3 releases unknown, released or mismatched order 900
     crypto_contract_test.go:458:   REJECTED second release of (900, key 8)                   -> broken or replayed receipt hash chain: receipt 3 releases unknown, released or mismatched order 900
---- PASS: TestCryptoContractNegatives (0.07s)
+--- PASS: TestCryptoContractNegatives (0.10s)
 === RUN   TestMultiKeyZeroTimeWire
     multikey_test.go:414: header=57B delta=52B max_deltas/frame=21 max_frame=1149B+32B tag <= 1200B, fields all integer within int64, canonical re-encode enforced
 --- PASS: TestMultiKeyZeroTimeWire (0.00s)
@@ -108,66 +111,69 @@
     multikey_test.go:511: perKey=true local_fills=2000 remote_fills=4000 units_moved=4000 orders=6000/6000 oversell=0 leak=0 in_flight=0 WAL_replay=exact
     multikey_test.go:520: 3 nodes, 1000 SKUs x 6 units, 6000 single-unit orders, loopback UDP via fault proxy: 4% drop, 2% dup, 1ms/4ms asymmetric latency + 0-3ms jitter, F_FULLFSYNC group-commit WAL
     multikey_test.go:521: fabric                   datagrams  payload KiB  +IPv4/UDP KiB  keepalives  deltas  deltas/frame  max B  drain ms  WAL flushes  ZeroTimeOK/captured  dropped  dup  send_err
-    multikey_test.go:523: Shared fabric (1 plane)       1274       1413.6         1448.5           6   25657         20.14   1181       220           53       1274/1274           55   18         0
-    multikey_test.go:523: Per-key planes (1000)        41089       5657.2         6780.7        4938   41077          1.00    141       596           93      41089/41089        1594  796         0
-    multikey_test.go:525: control-plane reduction: datagrams 32.3x, payload bytes 4.0x, on-wire bytes incl. 28B IPv4+UDP 4.7x; excluding keepalives: datagrams 28.5x
---- PASS: TestMultiKey1000SKUSharedFabric (0.99s)
+    multikey_test.go:523: Shared fabric (1 plane)       1276       1430.1         1465.0           0   25979         20.36   1181       251           46       1276/1276           55   18         0
+    multikey_test.go:523: Per-key planes (1000)        48438       6669.0         7993.5        5416   48424          1.00    141      1478           95      48438/48438        1871  947         0
+    multikey_test.go:525: control-plane reduction: datagrams 38.0x, payload bytes 4.7x, on-wire bytes incl. 28B IPv4+UDP 5.5x; excluding keepalives: datagrams 33.7x
+--- PASS: TestMultiKey1000SKUSharedFabric (1.97s)
 === RUN   TestCoupledVectorGroupsDualMonotone
-    multikey_test.go:604: Independent per-key legs: complete_bundles=12/28 partial_bundles=16 stranded_units_in_partial_holds=32 backlog_legs=16+16 ZeroTimeOK=52/52 dropped=3 oversell=0
-    multikey_test.go:625: Coupled phase A: node0 [20,0,20,0] + node1 [0,20,0,20] -> node0 filled 20/20 full 4-leg bundles in 37 ms, node1 backlog 8 (stock exhausted), stranded=0
-    multikey_test.go:636: Coupled phase B: node0 ReleaseGroup x8 (Returned 0->8 per key) -> node1 filled 8/8 bundles in 34 ms
-    multikey_test.go:649: Coupled phase C: node1 ReleaseGroup x3 + node0 3 new bundles -> filled in 47 ms
-    multikey_test.go:676: Coupled vector groups: complete_bundles live=20 (node0 15 + node1 5) == stock 20 per key, consumed=[23,8] returned=[8,3] per key, units_moved=84, net_consumed=[20 20 20 20], avail=0, in_flight=0, oversell=0, leak=0, ZeroTimeOK=44/44 dropped=2 dup=1, WAL replay + restart exact
+    multikey_test.go:604: Independent per-key legs: complete_bundles=12/28 partial_bundles=16 stranded_units_in_partial_holds=32 backlog_legs=16+16 ZeroTimeOK=38/38 dropped=3 oversell=0
+    multikey_test.go:625: Coupled phase A: node0 [20,0,20,0] + node1 [0,20,0,20] -> node0 filled 20/20 full 4-leg bundles in 42 ms, node1 backlog 8 (stock exhausted), stranded=0
+    multikey_test.go:636: Coupled phase B: node0 ReleaseGroup x8 (Returned 0->8 per key) -> node1 filled 8/8 bundles in 28 ms
+    multikey_test.go:649: Coupled phase C: node1 ReleaseGroup x3 + node0 3 new bundles -> filled in 32 ms
+    multikey_test.go:676: Coupled vector groups: complete_bundles live=20 (node0 15 + node1 5) == stock 20 per key, consumed=[23,8] returned=[8,3] per key, units_moved=84, net_consumed=[20 20 20 20], avail=0, in_flight=0, oversell=0, leak=0, ZeroTimeOK=34/34 dropped=1 dup=1, WAL replay + restart exact
     multikey_test.go:681: verdict: independent per-key strands 32 units in 16 partial bundles (12 complete); coupled vector coalescence completes 20/20 (max possible) with 0 stranded
---- PASS: TestCoupledVectorGroupsDualMonotone (0.61s)
+--- PASS: TestCoupledVectorGroupsDualMonotone (0.58s)
 === RUN   TestMultiKeyAntiStarvationAndPriorityOrder
 === RUN   TestMultiKeyAntiStarvationAndPriorityOrder/A_3node_impossible_bundle_counterexample
     multikey_test.go:786: 3-node counterexample A1 (Node 0 [0,0,0] impossible {0,1,2}): Node 0 credited=0, Node 1 completed {0,1} (orders=1), stranded=0
     multikey_test.go:824: 3-node counterexample A2 (Node 0 [1,0,0] holding Key0 on impossible {0,1,2}): Node 0 granted Key0->Node 2, Node 2 completed {0,1}, stranded=0
 === RUN   TestMultiKeyAntiStarvationAndPriorityOrder/B_multi_peer_rank_priority_order
---- PASS: TestMultiKeyAntiStarvationAndPriorityOrder (0.16s)
-    --- PASS: TestMultiKeyAntiStarvationAndPriorityOrder/A_3node_impossible_bundle_counterexample (0.14s)
-    --- PASS: TestMultiKeyAntiStarvationAndPriorityOrder/B_multi_peer_rank_priority_order (0.02s)
+--- PASS: TestMultiKeyAntiStarvationAndPriorityOrder (0.10s)
+    --- PASS: TestMultiKeyAntiStarvationAndPriorityOrder/A_3node_impossible_bundle_counterexample (0.09s)
+    --- PASS: TestMultiKeyAntiStarvationAndPriorityOrder/B_multi_peer_rank_priority_order (0.01s)
 === RUN   TestMultiKeyValidationCrashRebootAndSpoofedUDP
     multikey_test.go:1084: multi-key crash-reboot + spoofed UDP: auth_rejected=4 healed_recv=[0 2] filled_persisted_intent=104 epoch=3
---- PASS: TestMultiKeyValidationCrashRebootAndSpoofedUDP (0.12s)
+--- PASS: TestMultiKeyValidationCrashRebootAndSpoofedUDP (0.10s)
+=== RUN   TestMultiKeyPerPeerHealingWithDeadPeer
+    multikey_test.go:1325: per-peer healing with dead C: A.Epoch=2 A.Healing=[false false true] A.Avail=[0 -2 0] A.Sent[B]=[3 0 0] B.Sent[A]=[0 0 4] ZeroTimeOK=46/46 oversell=0 leak=0
+--- PASS: TestMultiKeyPerPeerHealingWithDeadPeer (0.18s)
 === RUN   TestWALGroupCommitAndConcurrency
-    wal_test.go:55: go1.26.2 darwin/arm64 | 64 goroutines, 4096 real file.Sync-backed sales per mode, excluding startup epoch
+    wal_test.go:55: go1.26.3 darwin/arm64 | 64 goroutines, 4096 real file.Sync-backed sales per mode, excluding startup epoch
     wal_test.go:56: mode             ops/s   fsync   ops/sync    p50 ms    p95 ms    p99 ms     recovered    oversell
-    wal_test.go:119: PerOpSync         255.8   4096       1.00   254.074   273.996   360.065    4096/4096      0
-    wal_test.go:119: GroupCommit      9551.8    110      37.24     5.853     9.982    10.122    4096/4096      0
---- PASS: TestWALGroupCommitAndConcurrency (16.58s)
+    wal_test.go:119: PerOpSync         466.9   4096       1.00   120.775   213.933   280.980    4096/4096      0
+    wal_test.go:119: GroupCommit     13182.8    116      35.31     5.121     6.438     8.721    4096/4096      0
+--- PASS: TestWALGroupCommitAndConcurrency (9.18s)
 === RUN   TestTornTailAndCRC
---- PASS: TestTornTailAndCRC (0.03s)
+--- PASS: TestTornTailAndCRC (0.02s)
 === RUN   TestWALAlignedUncommittedTail
-=== RUN   TestWALAlignedUncommittedTail/zero_x2
 === RUN   TestWALAlignedUncommittedTail/record+zero
---- PASS: TestWALAlignedUncommittedTail (0.05s)
+=== RUN   TestWALAlignedUncommittedTail/zero_x2
+--- PASS: TestWALAlignedUncommittedTail (0.03s)
+    --- PASS: TestWALAlignedUncommittedTail/record+zero (0.01s)
     --- PASS: TestWALAlignedUncommittedTail/zero_x2 (0.02s)
-    --- PASS: TestWALAlignedUncommittedTail/record+zero (0.03s)
 === RUN   TestWireAndCausalCuts
 === RUN   TestWireAndCausalCuts/-1
 === RUN   TestWireAndCausalCuts/0
---- PASS: TestWireAndCausalCuts (0.02s)
+--- PASS: TestWireAndCausalCuts (0.01s)
     --- PASS: TestWireAndCausalCuts/-1 (0.01s)
     --- PASS: TestWireAndCausalCuts/0 (0.01s)
 === RUN   TestWALGroupCommitFullFsync
-    wal_test.go:320: go1.26.2 darwin/arm64 | 64 goroutines, 2048 sales per mode, real APFS file in .field-test-718022490
+    wal_test.go:320: go1.26.3 darwin/arm64 | 64 goroutines, 2048 sales per mode, real APFS file in .field-test-393885087
     wal_test.go:330: primitive              p50 ms   p99 ms  mean ms   (200 x append 76 B + flush)
-    wal_test.go:346: fsync(2)                0.051    0.094    0.053
-    wal_test.go:346: os.File.Sync            3.812    5.078    3.484
-    wal_test.go:346: fcntl(F_FULLFSYNC)      3.884    4.815    3.214
+    wal_test.go:346: fsync(2)                0.022    0.048    0.024
+    wal_test.go:346: os.File.Sync            2.886    4.801    2.327
+    wal_test.go:346: fcntl(F_FULLFSYNC)      2.924    4.326    2.629
     wal_test.go:361: mode                 workers     ops/s   flushes  ops/flush    p50 ms    p99 ms   recovered  oversell
-    wal_test.go:366: PerOp fsync(2)            64   25051.5      2048       1.00     1.683     6.274   2048/2048        0
-    wal_test.go:366: Group fsync(2)            64   84521.3        58      35.31     0.207     3.888   2048/2048        0
-    wal_test.go:366: PerOp F_FULLFSYNC         64     400.0      2048       1.00   141.810   302.238   2048/2048        0
-    wal_test.go:366: Group F_FULLFSYNC         64   10501.5        48      42.67     4.955    15.394   2048/2048        0
-    wal_test.go:366: Group F_FULLFSYNC        256   31314.4        13     157.54     6.736    13.511   2048/2048        0
-    wal_test.go:369: Group F_FULLFSYNC vs PerOp F_FULLFSYNC: 26.3x ops/s, physical flushes 2048 -> 48 (42.7x fewer), p99 302.238 -> 15.394 ms
-    wal_test.go:370: Group fsync(2) vs PerOp fsync(2): 3.4x ops/s, flushes 2048 -> 58
-    wal_test.go:371: Group F_FULLFSYNC workers 64 -> 256: 10501.5 -> 31314.4 ops/s, ops/flush 42.67 -> 157.54
-    wal_test.go:373: darwin: PerOp fsync(2) vs PerOp F_FULLFSYNC 62.6x ops/s; fsync(2) only hands data to the drive, F_FULLFSYNC also flushes its volatile cache
---- PASS: TestWALGroupCommitFullFsync (7.02s)
+    wal_test.go:366: PerOp fsync(2)            64   30389.1      2048       1.00     2.016     4.257   2048/2048        0
+    wal_test.go:366: Group fsync(2)            64  144791.3        79      25.92     0.353     1.157   2048/2048        0
+    wal_test.go:366: PerOp F_FULLFSYNC         64     438.1      2048       1.00   141.986   188.874   2048/2048        0
+    wal_test.go:366: Group F_FULLFSYNC         64   15004.4        55      37.24     3.888     6.830   2048/2048        0
+    wal_test.go:366: Group F_FULLFSYNC        256   57852.8        15     136.53     4.101     6.175   2048/2048        0
+    wal_test.go:369: Group F_FULLFSYNC vs PerOp F_FULLFSYNC: 34.2x ops/s, physical flushes 2048 -> 55 (37.2x fewer), p99 188.874 -> 6.830 ms
+    wal_test.go:370: Group fsync(2) vs PerOp fsync(2): 4.8x ops/s, flushes 2048 -> 79
+    wal_test.go:371: Group F_FULLFSYNC workers 64 -> 256: 15004.4 -> 57852.8 ops/s, ops/flush 37.24 -> 136.53
+    wal_test.go:373: darwin: PerOp fsync(2) vs PerOp F_FULLFSYNC 69.4x ops/s; fsync(2) only hands data to the drive, F_FULLFSYNC also flushes its volatile cache
+--- PASS: TestWALGroupCommitFullFsync (6.03s)
 === RUN   TestPermanentDiskBurnContracts
 === RUN   TestPermanentDiskBurnContracts/A_fenced_final_false
     writeoff_test.go:166: SIGKILL + WAL removed, upper=22 checkpoint=4 proven=0 unknown=18 written_off=18 reissued=0 survivor_sales=38 mass=60/60 oversell=0 rejected_zombie=true
@@ -175,18 +181,18 @@
     writeoff_test.go:166: SIGKILL + WAL removed, upper=22 checkpoint=7 proven=15 unknown=0 written_off=5 reissued=10 survivor_sales=48 mass=60/60 oversell=0 rejected_zombie=true
 === RUN   TestPermanentDiskBurnContracts/B_snapshot_zombie
     writeoff_test.go:255: upper=17 contingent=8 used=7 zombie_sales=15 overlap=5 <= exposure=8 CompensationContract(order,units)=[{202 2} {203 3}] net_mass=60/60 silent_corruption=0
---- PASS: TestPermanentDiskBurnContracts (1.91s)
-    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_false (0.48s)
-    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_true (0.12s)
-    --- PASS: TestPermanentDiskBurnContracts/B_snapshot_zombie (0.10s)
+--- PASS: TestPermanentDiskBurnContracts (1.20s)
+    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_false (0.37s)
+    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_true (0.07s)
+    --- PASS: TestPermanentDiskBurnContracts/B_snapshot_zombie (0.05s)
 === RUN   TestCascadingWriteOffContingentRetry
     writeoff_test.go:337: cascade: dead2 upper=25 reissued=10 -> node0 sold=20 > Initial-out=15; cut(dead0) PriorReissued=0 rejected, PriorReissued=10 upper=25 checkpoint=20 contingent=4 used=4 retries_booked_once=true
---- PASS: TestCascadingWriteOffContingentRetry (0.09s)
+--- PASS: TestCascadingWriteOffContingentRetry (0.04s)
 === RUN   TestRuntimeReceiptChainAcrossRestart
     writeoff_test.go:372:   REJECTED amnesia                                          -> broken or replayed receipt hash chain: receipt 0 seq 1 does not link to seq 0
     writeoff_test.go:378:   REJECTED cross-cluster                                    -> artifact bound to another cluster: receipt 0
     writeoff_test.go:382: runtime receipts: epoch1=2 epoch2=1 carry_consumed=5 amnesia=ErrChain cross_cluster=ErrCluster
---- PASS: TestRuntimeReceiptChainAcrossRestart (0.03s)
+--- PASS: TestRuntimeReceiptChainAcrossRestart (0.02s)
 PASS
-ok  	conservation-field/go-proto	41.087s
+ok  	conservation-field/go-proto	32.939s
 ?   	conservation-field/go-proto/cmd/node	[no test files]

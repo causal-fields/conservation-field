@@ -2,7 +2,7 @@
 
 V2.2 在 `ConservationFieldV2` 中实现。它只用本地到账额度、请求计数、唤醒步数和消息顺序调配库存。当前实验同时运行五种机制，结果表中的 `ConservationFieldV2` 指 V2.2。V1、账本、网络模拟器、S1–S10 请求序列和统计口径均沿用 `c49f320`。冻结 V2.1 是本轮修改前的工作区版本。
 
-在此之上新增五项升级，详见[五项升级](#五项升级向量守恒场自适应-v3协议级形式化真盘屏障与签名凭据)：耦合向量守恒场（含 3/4 节点去中心化 N 路合并）、参数自适应 V3（区分模型推导与调优参数）与 30 世界混沌模糊测试、去预言机协议级 TLA+ 活性与纯物理离散 Lyapunov 证明、macOS `F_FULLFSYNC` 真盘屏障与 1,000 SKU 64 位鉴权共享 UDP 通道、Ed25519 签名凭据链（含运行时 `EpochCarry` 跨重启衔接与级联核销）。`experiment.py` 与 `blind_eval.py` 保持冻结，SHA-256 在混沌测试前后均未变化。各项的适用范围与未覆盖部分集中写在 [Honest Limitations](#honest-limitations适用边界与剩余限制)。
+在此之上新增五项升级，详见[五项升级](#五项升级向量守恒场自适应-v3协议级形式化真盘屏障与签名凭据)：耦合向量守恒场（含 3/4 节点去中心化 N 路合并）、参数自适应 V3（区分模型推导与调优参数）与 30 世界混沌模糊测试、零语义剪枝协议级 TLA+ 活性（Tarjan SCC + 8 项弱公平）与辅助 Lyapunov 下降、macOS `F_FULLFSYNC` 真盘屏障与 1,000 SKU 64 位鉴权共享 UDP 通道、Ed25519 签名凭据链（含运行时 `EpochCarry` 跨重启衔接与级联核销）。`experiment.py` 与 `blind_eval.py` 保持冻结，SHA-256 在混沌测试前后均未变化。各项的适用范围与未覆盖部分集中写在 [Honest Limitations](#honest-limitations适用边界与剩余限制)。
 
 ## 仓库结构与一键验证矩阵
 
@@ -14,9 +14,9 @@ V2.2 在 `ConservationFieldV2` 中实现。它只用本地到账额度、请求�
 | [blind_eval.py](blind_eval.py) | H1–H6 分布外回归和源码摘要校验 | `python3 -I blind_eval.py` | [350 次回归](results/blind_eval_output.txt) |
 | [vector_field.py](vector_field.py) | 升级 #1：12306 多区段座位、3/4 节点去中心化 N 路合并、退票回收、4 维异构资源 BOM | `python3 -I vector_field.py` | [440 次主运行](results/vector_field_output.txt) |
 | [adaptive_field.py](adaptive_field.py) + [chaos_fuzz.py](chaos_fuzz.py) | 升级 #2：自适应 V3、30 个随机对抗世界、实时偏斜时钟与卖家路由幂等退票负对照 | `python3 -I chaos_fuzz.py` | [341 次运行](results/chaos_fuzz_output.txt) |
-| [go-proto/](go-proto/) | 真盘 WAL（提交尾帧与目录刷盘）、`F_FULLFSYNC` 屏障、X25519/HMAC 多进程 UDP、WAN 300 ms 测距、1,000 SKU 64 位共享通道、运行时 `EpochCarry` 凭据链与级联坏盘核销 | `cd go-proto && go test -v -race ./...` | [21/21 测试通过](results/go_proto_output.txt) |
+| [go-proto/](go-proto/) | 真盘 WAL（提交尾帧与目录刷盘）、`F_FULLFSYNC` 屏障、X25519/HMAC 多进程 UDP、WAN 300 ms 测距与运行期 RTT 跳变重收敛、1,000 SKU 64 位共享通道、逐对端愈合、运行时 `EpochCarry` 凭据链与级联坏盘核销 | `cd go-proto && go test -v -race ./...` | [23/23 测试通过](results/go_proto_output.txt) |
 | [formal/](formal/) | TLA+ 账本与核销模型，独立 Python BFS 穷举 | `python3 -I formal/verify_bfs.py` | [官方 TLC 与 BFS 对照](results/tla_verification.txt) |
-| [formal/verify_protocol_liveness.py](formal/verify_protocol_liveness.py) | 升级 #3：去预言机协议级安全、8 项逐节点弱公平活性、纯物理离散 Lyapunov 下降与 3 个负对照 | `python3 -I formal/verify_protocol_liveness.py` | [官方 TLC 与 Python 对照](results/tla_protocol_verification.txt) |
+| [formal/verify_protocol_liveness.py](formal/verify_protocol_liveness.py) | 升级 #3：零语义剪枝协议级安全、8 项逐节点弱公平活性（Tarjan SCC）、辅助 Lyapunov 下降、7 个穷举切片与联合多故障模拟 | `python3 -I formal/verify_protocol_liveness.py` | [官方 TLC 与 Python 对照](results/tla_protocol_verification.txt) |
 
 如需用官方 TLC 复核，安装 Java 并将 `TLA2TOOLS` 设为仓库外 `tla2tools.jar` 的绝对路径。以下命令依次检查两个正模型。负对照沿用 `ConservationField.tla`，将第一条命令的配置换成下文对应的 `NoWAL` 配置并用 `-workers 1`，预期退出码为 12。
 
@@ -26,13 +26,21 @@ java -cp "$TLA2TOOLS" tlc2.TLC -workers auto -config ConservationField.cfg Conse
 java -cp "$TLA2TOOLS" tlc2.TLC -workers auto -config ConservationFieldWriteOff.cfg ConservationFieldWriteOff.tla
 ```
 
-协议级模型用 `-workers 1` 逐个检查四个配置。预期退出码依次为 0（通过）、13（`NoCoalesce` 在显式 `IdleStep` 口吃下活性违反）、13（`PingPong` 单调 WAL 耗尽边容量后活性违反）、12（`NaiveRefund` 重复退票重试 ABA 不变量违反）。
+协议级模型用 `-workers 1` 逐个检查 7 个零语义剪枝穷举配置（4 个正向切片预期退出码均为 0；3 个负对照预期退出码依次为 `NoCoalesce` 13、`PingPong` 12、`NaiveRefund` 12），再以 `-simulate` 抽样检查未切分的联合全多故障配置（预期退出码 0）。
 
 ```sh
 cd formal
-for c in ConservationFieldProtocol ConservationFieldProtocol_NoCoalesce ConservationFieldProtocol_PingPong ConservationFieldProtocol_NaiveRefund; do
-  java -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -config "$c.cfg" ConservationFieldProtocol.tla; echo "exit=$?"
+for c in \
+  ConservationFieldProtocol \
+  ConservationFieldProtocol_DropDup \
+  ConservationFieldProtocol_CrashReboot \
+  ConservationFieldProtocol_ConcurrentRefund \
+  ConservationFieldProtocol_NoCoalesce \
+  ConservationFieldProtocol_PingPong \
+  ConservationFieldProtocol_NaiveRefund; do
+  java -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -lncheck final -cleanup -config "$c.cfg" ConservationFieldProtocol.tla; echo "exit=$?"
 done
+java -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -simulate num=2500 -depth 80 -seed 20261222 -cleanup -config ConservationFieldProtocol_FullMultiFault.cfg ConservationFieldProtocol.tla; echo "exit=$?"
 ```
 
 ## 仿真复现与比较口径
@@ -186,18 +194,18 @@ S8 先用 55% 负载使节点成为净进口方。直接从 85% 开始时，V1 �
 
 ## Go 原型：真盘 WAL、多进程 UDP 与永久坏盘核销
 
-[go-proto/](go-proto/) 用真实文件 WAL 和独立节点进程验证协议与账本（16 个 `.go` 源文件与 `go.mod`，零外部依赖，21 个顶层 `Test*` 在 `-race` 下全部通过）。以下数据取自[同一次 Go 测试](results/go_proto_output.txt)。吞吐、延迟、转移量和发包数会随磁盘与进程调度变化。
+[go-proto/](go-proto/) 用真实文件 WAL 和独立节点进程验证协议与账本（16 个 `.go` 源文件与 `go.mod`，零外部依赖，23/23 个顶层 `Test*` 在 `-race` 下全部通过，`go vet` 无告警）。以下数据取自[同一次 Go 测试](results/go_proto_output.txt)。吞吐、延迟、转移量和发包数会随磁盘与进程调度变化。
 
 ### 64 并发 WAL 组提交与未提交对齐尾帧防护
 
-`go1.26.2 darwin/arm64`，64 个 goroutine 每种模式合计完成 4,096 笔销售，不计启动时的 epoch 写入。组提交合并队列中已有的操作，每批最多 256 笔，每次刷盘以显式 76 B `RecordCommit` 批次提交尾帧封口，并在文件创建与尾帧截断后执行父目录 `syncDir`，确保对齐的全零预分配块或未提交尾记录在崩溃恢复时被精确截断（`TestTornTailAndCRC`、`TestWALAlignedUncommittedTail`）。WAL 屏障（darwin 默认 `fcntl(F_FULLFSYNC)`，见[升级 #4a](#4a-macos-真盘屏障f_fullfsync-对比-fsync2-与组提交)）成功后才返回 ACK。
+`go1.26.3 darwin/arm64`，64 个 goroutine 每种模式合计完成 4,096 笔销售，不计启动时的 epoch 写入。组提交合并队列中已有的操作，每批最多 256 笔，每次刷盘以显式 76 B `RecordCommit` 批次提交尾帧封口，并在文件创建与尾帧截断后执行父目录 `syncDir`，确保对齐的全零预分配块或未提交尾记录在崩溃恢复时被精确截断（`TestTornTailAndCRC`、`TestWALAlignedUncommittedTail`）。WAL 屏障（darwin 默认 `fcntl(F_FULLFSYNC)`，见[升级 #4a](#4a-macos-真盘屏障f_fullfsync-对比-fsync2-与组提交)）成功后才返回 ACK。
 
 | 模式 | 吞吐（ops/s） | fsync 次数 | 每次刷盘笔数 | P50（ms） | P95（ms） | P99（ms） | 恢复笔数 | 超卖 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 逐笔刷盘 `PerOpSync` | 255.8 | 4,096 | 1.00 | 254.074 | 273.996 | 360.065 | 4,096/4,096 | 0 |
-| 组提交 `GroupCommit` | 9,551.8 | 110 | 37.24 | 5.853 | 9.982 | 10.122 | 4,096/4,096 | 0 |
+| 逐笔刷盘 `PerOpSync` | 466.9 | 4,096 | 1.00 | 120.775 | 213.933 | 280.980 | 4,096/4,096 | 0 |
+| 组提交 `GroupCommit` | 13,182.8 | 116 | 35.31 | 5.121 | 6.438 | 8.721 | 4,096/4,096 | 0 |
 
-组提交吞吐为逐笔刷盘的 **37.34 倍**，P99 从 **360.065 ms** 降至 **10.122 ms**，刷盘次数减少 **97.31%**。重启后逐笔重放原订单未重复扣款。
+组提交吞吐为逐笔刷盘的 **28.23 倍**，P99 从 **280.980 ms** 降至 **8.721 ms**，刷盘次数减少 **97.17%**。重启后逐笔重放原订单未重复扣款。
 
 ### 多进程 UDP、X25519/HMAC 鉴权、WAN 高 RTT 与 SIGKILL 恢复
 
@@ -205,15 +213,16 @@ S8 先用 55% 负载使节点成为净进口方。直接从 85% 开始时，V1 �
 
 | 场景 | 进程数 | ACK/WAL | 转移件数 | 合规报文/发出报文 | 故障与恢复观测 |
 |---|---:|---:|---:|---:|---|
-| 热点 0 → 3 | 5 | 200/200 | 219 | 588/588 | 两个热点各从初始 40 件卖到 55 件，丢包 32、重复 32、乱序 16 |
-| 净进口方遭 `SIGKILL` | 3 | 108/108 | 65 | 155/155 | 崩溃前已售 48 件、在途 5 件。重启 epoch 1 → 2，余额 −12 时拒售，UDP 重放使 `recv` 从 `[0,0,0]` 恢复到 `[0,33,5]`（丢包 6、重复 6、乱序 25、分区 9） |
-| 2.5× 与 0.4× 时钟，热点 0 → 1 | 2 | 160/160 | 126 | 179/179 | 请求间隔 25 ms，分区内 32/32 成功，排空前 116/116 成功（100%），丢包 1、乱序 6、分区 11 |
-| 合计 | — | **468/468** | **410** | **922/922** | 三组超卖、已确认订单丢失、泄漏和排空后在途量均为 0 |
+| 热点 0 → 3 | 5 | 200/200 | 279 | 731/731 | 两个热点各从初始 40 件卖到 55 件，丢包 38、重复 44、乱序 25 |
+| 净进口方遭 `SIGKILL` | 3 | 108/108 | 42 | 132/132 | 崩溃前已售 48 件、在途 4 件。重启 epoch 1 → 2，余额 −12 时拒售，UDP 重放使 `recv` 从 `[0,0,0]` 恢复到 `[0,24,0]`（丢包 7、重复 7、乱序 18、分区 8） |
+| 2.5× 与 0.4× 时钟，热点 0 → 1 | 2 | 160/160 | 124 | 189/189 | 请求间隔 25 ms，分区内 32/32 成功，排空前 116/116 成功（100%），丢包 1、乱序 3、分区 6 |
+| 合计 | — | **468/468** | **445** | **1,052/1,052** | 三组超卖、已确认订单丢失、泄漏和排空后在途量均为 0 |
 
-除上述三组外，`cluster_test.go` 还验证了两项网络与实时响应边界：
+除上述三组外，`cluster_test.go` 还验证了三项网络与实时响应边界：
 
-- **跨洲 300 ms 高 RTT 测距收敛**（`TestWANHighRTTRangingConvergence`）：指数退避测距与二次即时偶数探针在 300 ms RTT（`rate=2.5`）下 1.361 s 收敛并完成 48 笔热点销售，总成交 60/60、转移 29 件，超卖与泄漏均为 0。
-- **伪造报文拒收与低水位即时脉冲**（`TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse`）：3 节点直连 `routes` 下，4 个伪造高水位报文（`Epoch=999999, S=1000000`）全部被 HMAC 拦截（`minted=0, deafened=false`，正常售出 45/45，`recv0=[0,15,15]`）；库存跌破低水位时立即触发 `PL` 脉冲，4.162 ms 内发出 UDP 探针（无需等待 50 ms 周期唤醒）。
+- **跨洲 300 ms 高 RTT 测距收敛**（`TestWANHighRTTRangingConvergence`）：指数退避测距与二次即时偶数探针在 300 ms RTT（`rate=2.5`）下 1.358 s 收敛并完成 48 笔热点销售，总成交 60/60、转移 29 件，超卖与泄漏均为 0。
+- **伪造报文拒收与低水位即时脉冲**（`TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse`）：3 节点直连 `routes` 下，4 个伪造高水位报文（`Epoch=999999, S=1000000`）全部被 HMAC 拦截（`minted=0, deafened=false`，正常售出 45/45，`recv0=[0,14,15]`）；库存跌破低水位时立即触发 `PL` 脉冲，3.264 ms 内发出 UDP 探针（无需等待 50 ms 周期唤醒）。
+- **已测距链路运行期 RTT 跳变重收敛**（`TestSingleKeyAlreadyRangedRTTJumpReconverges`）：已完成测距的链路在运行期由 LAN（6 ms，`w=1.2/1.0`）骤增至 WAN（300 ms）时，重置 `ranged=false` 回退至本地步数指数退避，在 910 ms 内重收敛（`w=38.0/38.0`），随后 630 ms 内完成 60 笔热点销售，总成交 80/80、转移 54 件、`244/244` 零时间线协议合规，超卖与泄漏均为 0。
 
 ### 永久坏盘、级联核销与运行时凭据链跨重启恢复
 
@@ -259,11 +268,11 @@ S8 先用 55% 负载使节点成为净进口方。直接从 85% 开始时，V1 �
 
 ### #1 耦合向量守恒场
 
-[vector_field.py](vector_field.py) 用一条探针/回声通道承载 K 个维度的因果切面。每个维度先由未修改的 V2.2 控制律独立提出标量转移；捆绑订单被某一维卡住时，节点按对端与维度维护 `reserved` 互补预留（移除理想化 `sync` 捷径），协商出缺口互补授权，并支持 3 节点 / 4 节点去中心化多跳 N 路合并。崩溃重启时内存易失 `recv` 清零，仅凭对端幂等重放 `max(recv, sent)` 恢复（`V5` 重建 2,709 个收款单位）。线协议仍只含整数，控制器不读全局时间、事件队列或审计器。
+[vector_field.py](vector_field.py) 用一条探针/回声通道承载 K 个维度的因果切面。每个维度先由未修改的 V2.2 控制律独立提出标量转移；捆绑订单被某一维卡住时，节点基于纯本地库存与两两 gossip `Avail` 过滤，按 `(rank, id)` 确定性优先级与多供方授权上限协商互补预留（支持零库存网关接入、基于本地步数/因果轮次的软 `held` 释放，并扩展至 3 节点 / 4 节点去中心化 N 路合并）。崩溃重启时内存易失 `recv` 清零，仅凭对端幂等重放 `max(recv, sent)` 恢复（`V5` 重建 2,709 个收款单位；已修复部分愈合路径 `if v` 断言并补充负余额回归 `balance [2,-1]` 下合法转出 `(1,0)` 与后续全量重放愈合）。线协议仍只含整数，控制器不读全局时间、事件队列或审计器。
 
-- **12306 多区段座位**。一张票占用区间 `[l, r)` 的全部区段。座位按区间图贪心着色分配，只有出现新的最大团才开新座位，首尾相接的区间复用同一座位，越界、重复和超容量着色被拒绝（4/4）；`seat_audit()` 逐笔实算校验 400/400 次着色、25,644/25,644 张票落座、101,933 个区段座位，`seat_switches=0`、`seat_conflicts=0`。
+- **12306 多区段座位**。一张票占用区间 `[l, r)` 的全部区段。座位按区间图贪心着色分配，只有出现新的最大团才开新座位，首尾相接的区间复用同一座位，越界、重复和超容量着色被拒绝（4/4）；`seat_audit()` 逐笔实算校验 400/400 次着色、25,634/25,634 张票落座、101,951 个区段座位，`seat_switches=0`、`seat_conflicts=0`。
 - **双单调退票回收与持久化去重**。`consumed` 与 `returned` 各自只增，退票增加 `returned` 并持久化去重（重复、跨节点和未知订单退票 10/10 被拒），不做 `consumed -= 1`。`NaiveMutableRefund` 负对照在 10/10 个种子中被检出（陈旧重放 10/10）。
-- **4 维异构资源 BOM 与多跳 N 路合并**。`V8` 每台机器提供 `(CPU, RAM, GPU, NVMe) = (8, 16, 3, 8)`，四类作业向量为 `(1,2,0,1)`、`(2,4,1,2)`、`(4,8,2,2)`、`(1,6,0,2)`，权重 1/5/3/1，作业时长 6–14。`V9`（3 节点 3 区段）与 `V9b`（4 节点 4 区段）中节点 `i` 初始仅持第 `i` 段，任意两节点均无法单独凑齐整票。
+- **去中心化反饥饿与 4 维异构资源 BOM**。3 节点竞争不可满足捆绑 `(1,1,1,1)` 与可满足捆绑 `(1,1,1,0)`（含部分持有与零库存网关）回归中，饥饿率从 `20/20` 降至 `0/20`（`oversells=0, leaks=0, seat_switches=0, wire_audited=4,310/4,310`）；多供方单授权与回声丢失本地软预留过期回归 `10/10` 通过。`V8` 每台机器提供 `(CPU, RAM, GPU, NVMe) = (8, 16, 3, 8)`，四类作业向量为 `(1,2,0,1)`、`(2,4,1,2)`、`(4,8,2,2)`、`(1,6,0,2)`，权重 1/5/3/1，作业时长 6–14。`V9`（3 节点 3 区段）与 `V9b`（4 节点 4 区段）中节点 `i` 初始仅持第 `i` 段，任意两节点均无法单独凑齐整票。
 
 11 个场景 × 4 种机制 × 种子 1–10，共 440 次主运行。下表为 10 个种子的获准订单总数（毛准入，含后续退票或释放）。
 
@@ -271,21 +280,21 @@ S8 先用 55% 负载使节点成为净进口方。直接从 85% 开始时，V1 �
 |---|---|---:|---:|---:|---:|
 | `V1_complementary_trap` | N=2，K=6，C=1 | 10 | 0 | 2 | **10** |
 | `V1b_complementary_bulk` | N=2，K=6，C=10 | 100 | 0 | 96 | **100** |
-| `V2_12306_mixed_rush` | N=5，K=9，C=120 | 2,042 | 1,633 | 2,037 | 2,038 |
-| `V3_hotspot_shift` | N=5，K=6，C=96 | 1,690 | 1,066 | 1,693 | 1,685 |
-| `V4_partition_skewed_clock` | N=3，K=6，C=120 | 941 | 1,413 | 1,365 | 1,365 |
-| `V5_crash_reboot` | N=4，K=6，C=96 | 1,494 | 963 | 1,478 | 1,478 |
+| `V2_12306_mixed_rush` | N=5，K=9，C=120 | 2,042 | 1,633 | 2,037 | 2,033 |
+| `V3_hotspot_shift` | N=5，K=6，C=96 | 1,690 | 1,066 | 1,693 | 1,684 |
+| `V4_partition_skewed_clock` | N=3，K=6，C=120 | 941 | 1,413 | 1,365 | 1,366 |
+| `V5_crash_reboot` | N=4，K=6，C=96 | 1,494 | 963 | 1,478 | 1,473 |
 | `V6_micro_last_seat` | N=3，K=4，C=4 | 40 | 30 | 32 | **40** |
 | `V7_refund_recirculation` | N=2，K=6，C=12 | 340 | 300 | 340 | 340 |
-| `V8_hetero_resource_bom` | N=2，4 维 BOM | 739 | 285 | 600 | 602 |
+| `V8_hetero_resource_bom` | N=2，4 维 BOM | 739 | 285 | 600 | 606 |
 | `V9_nway_3leg_starvation` | N=3，K=3，C=1 | 10 | 0 | 2 | **10** |
 | `V9b_nway_4leg_starvation` | N=4，K=4，C=1 | 10 | 0 | 1 | **10** |
 
-- 互补陷阱 `V1`（10 对 2）、批量互补 `V1b`（100 对 96）、末座 `V6`（40 对 32）及多跳 N 路饥饿 `V9`（10 对 2，独立标量场 8/10 种子饿死，向量场 0/10 饿死，`nway_legs=13`）、`V9b`（10 对 1，独立标量场 9/10 种子饿死，向量场 0/10 饿死，`nway_legs=30`）中，向量场全部与理想集中锁打平。`V7` 退票回收后，向量场比静态向量托管多 40 单（10 胜 0 负），与独立标量场持平。
-- `V8` 向量场比静态托管多 317 单（10/10 胜），比独立标量场多 2 单（5 胜 1 平 4 负，差异在种子波动范围内），仍比 `CentralLock` 少 137 单。`V2`–`V5` 与独立标量场基本持平（`V3` 少 8 单）。
+- 互补陷阱 `V1`（10 对 2）、批量互补 `V1b`（100 对 96）、末座 `V6`（40 对 32）及多跳 N 路饥饿 `V9`（10 对 2，独立标量场 8/10 种子饿死，向量场 0/10 饿死，`nway_legs=17`）、`V9b`（10 对 1，独立标量场 9/10 种子饿死，向量场 0/10 饿死，`nway_legs=29`）中，向量场全部与理想集中锁打平。`V7` 退票回收后，向量场比静态向量托管多 40 单（10 胜 0 负），与独立标量场持平。
+- `V8` 向量场比静态托管多 321 单（10/10 胜），比独立标量场多 6 单（4 胜 1 平 5 负，差异在种子波动范围内），仍比 `CentralLock` 少 133 单。`V2`–`V5` 与独立标量场基本持平（`V3` 少 9 单、`V5` 少 5 单）。
 - `V4` 分区期间 `CentralLock` 只接受 262/761（34.43%），两种守恒场为 725/761（95.27%），静态托管为 761/761。
-- 线上字节在 `V2`–`V5`、`V8` 比独立标量场高约 16%–30%（`V2` 为 3,582,644 B 对 2,760,673 B）；在 `V1`、`V1b`、`V6`、`V7`、`V9`、`V9b` 反而更少。
-- 审计：440/440 次主运行通过，非法报文拒收 15/15，账本检查 56,751 次，区段切面匹配 170,902 次，线协议报文 117,785/117,785 合规；加权资源审计 40/40，超卖、负余额、总量误差、WAL 不一致、残留在途、泄漏均为 0，耦合转向 19 次、耦合乒乓 0 次，N 路转向 0 次、N 路乒乓 0 次。`V3`（2,480 事件 / 1,390 包 / 202 转移）、`V7`（788 / 141 / 4 / 14 释放）、`V8`（1,929 / 609 / 49 / 48 释放）在 1× 与 2.5×/0.4× 本地时钟下的固定输入重放逐字节一致；`noWAL-consumed` 与 `noWAL-sent` 负对照均 10/10 检出（各审计 6,612 个报文）。
+- 线上字节在 `V2`–`V5`、`V8` 比独立标量场高约 18%–59%（`V2` 为 4,395,434 B 对 2,760,673 B），`V9`/`V9b` 略高（+0.4% / +8.8%）；在 `V1`、`V1b`、`V6`、`V7` 反而更少。
+- 审计：440/440 次主运行通过，非法报文拒收 18/18，账本检查 55,563 次，区段切面匹配 170,972 次，线协议报文 116,362/116,362 合规；加权资源审计 40/40，超卖、负余额、总量误差、WAL 不一致、残留在途、泄漏均为 0，耦合转向 23 次、耦合乒乓 0 次，N 路转向 24 次、N 路乒乓 0 次。`V3`（2,455 事件 / 1,370 包 / 192 转移）、`V7`（774 / 127 / 4 / 14 释放）、`V8`（1,959 / 638 / 46 / 47 释放）在 1× 与 2.5×/0.4× 本地时钟下的固定输入重放逐字节一致；`noWAL-consumed` 与 `noWAL-sent` 负对照均 10/10 检出（各审计 6,442 个报文）。
 
 ### #2 参数自适应 V3、30 世界随机对抗混沌测试与卖家路由幂等退票
 
@@ -294,88 +303,89 @@ S8 先用 55% 负载使节点成为净进口方。直接从 85% 开始时，V1 �
 严格审计：
 
 - 带时间字段的非法报文 7/7 被拒。
-- **卖家路由 WAL 幂等退票 `refund(i, refund_id, order_id)` 与因果重放**：含退票重试波的 2,948 个事件、142 次转移、110 件退票、32 次重复退票 RPC，在 `1.0×`、`2.5×/0.4×`、`0.25×/4.0×` 三种时钟配置下账本和线上报文逐位一致。
-- **自然退票重试负对照**（10 次崩溃 + 退票试验，20%–40% 退票 RPC 自然重试 1–2 次，无人工注入重放）：`NaiveMutableRefund`（`consumed -= 1`）10/10 自然超卖被检出，411 次重复 RPC 全部被重复回退，平均超卖 41.1 件、平均审计违规 1,705.8 次；双单调 V3 10/10 通过，411 次重复 RPC 重复生效 0 次，超卖、泄漏、审计违规均为 0，平均退票 92.8 件，13,744 个报文全部合规。
-- **30 次实时偏斜时钟运行**（非重放，`N=6, Q=900`，150 笔退票含 30% 重复重试，覆盖 `1.0×`、`0.25×/4.0×`、`4.0×/0.25×`、对数均匀偏斜 `0.961×–3.099×` 及中途翻转 5 组 × 3 种子 × V2.2/V3）：每组偏斜配置均走出不同于 `1.0×` 的真实因果轨迹，V3 误拒率 1.16%–2.35%，未售均为 0，超卖、泄漏、重复退票生效均为 0。
+- **非法/重复退票安全拒收**：V3 与 `CentralLock` 对无效订单、跨节点、重复退票等 14/14 负向用例全部安全拒绝，崩溃重启后重试幂等，`oversells=0, double_credits=0`。
+- **卖家路由 WAL 幂等退票 `refund(i, refund_id, order_id)` 与因果重放**：含退票重试波的 2,915 个事件、154 次转移、110 件退票、34 次重复退票 RPC，在 `1.0×`、`2.5×/0.4×`、`0.25×/4.0×` 三种时钟配置下账本和线上报文逐位一致。
+- **自然退票重试负对照**（10 次崩溃 + 退票试验，20%–40% 退票 RPC 自然重试 1–2 次，无人工注入重放）：`NaiveMutableRefund`（`consumed -= 1`）10/10 自然超卖被检出，411 次重复 RPC 全部被重复回退，平均超卖 41.1 件、平均审计违规 1,705.8 次；双单调 V3 10/10 通过，411 次重复 RPC 重复生效 0 次，超卖、泄漏、审计违规均为 0，平均退票 92.8 件，13,531 个报文全部合规。
+- **30 次实时偏斜时钟运行**（非重放，`N=6, Q=900`，150 笔退票含 30% 重复重试，覆盖 `1.0×`、`0.25×/4.0×`、`4.0×/0.25×`、对数均匀偏斜 `0.961×–3.099×` 及中途翻转 5 组 × 3 种子 × V2.2/V3）：每组偏斜配置均走出不同于 `1.0×` 的真实因果轨迹，V3 误拒率 0.72%–2.50%，未售均为 0，超卖、泄漏、重复退票生效均为 0。
 
-Part A 在 19 个冻结场景（S1–S10、H1–H6b，各 3 个种子，171 次运行，审计线上报文 V2.2 282,245 个、V3 261,757 个）上对比 V3 与冻结 V2.2：
+Part A 在 19 个冻结场景（S1–S10、H1–H6b，各 3 个种子，171 次运行，审计线上报文 V2.2 282,245 个、V3 259,021 个）上对比 V3 与冻结 V2.2：
 
 | 指标 | 胜 / 平 / 负 |
 |---|---|
-| 误拒率（±0.05pp 容差） | 3 / 9 / 7（精确比较 4 / 5 / 10） |
-| 未售件数（±0.05 件） | 0 / 18 / 1 |
-| 活跃期 KiB（±1 KiB） | 18 / 0 / 1 |
-| 乒乓次数（±0.5） | 6 / 4 / 9 |
+| 误拒率（±0.05pp 容差） | 1 / 11 / 7（精确比较 4 / 5 / 10） |
+| 未售件数（±0.05 件） | 0 / 19 / 0 |
+| 活跃期 KiB（±1 KiB） | 17 / 1 / 1 |
+| 乒乓次数（±0.5） | 10 / 4 / 5 |
 
-补齐右删失视界存活下界后，`S7_N20` 未售从旧版 V3 的 23.0 件收回到 0.33 件（三粒种子 `[0, 1, 0]`），误拒率由 V2.2 的 4.03% 降至 3.28%（合并口径 4.05% → 3.27%，−0.78pp），同时乒乓由 37.0 升至 129.3；`H5` 微库存误拒率从旧版 7.22% 收回到 4.72%（较 V2.2 的 4.44% 仅 +0.28pp，在 3.12pp 的 2σ 带内，末 5% 误拒 26.67% → 54.92%）。`H1` 多跳热点误拒下降 1.41pp（4.92% → 3.51%），`S6` 下降 0.09pp（0.11% → 0.02%）；`S3`、`S4`、`S8`、`H2`、`H4` 有 +0.16pp 至 +0.22pp 的小幅误拒权衡。
+本轮收紧后，`S7_N20` 乒乓从旧版 V3 的 `129.3` 降至 `40.0`（V2.2 `37.0`），未售清零为 `0.0`（三粒种子 `[0, 0, 0]`），误拒率 `4.11%`（V2.2 `4.03%`，合并口径 `4.13%` 对 `4.05%`，`+0.09pp` 落在 `0.59pp` 2σ 带内）；`S8_crash_importer` 乒乓从 `91.0` 降至 `6.0`（V2.2 `7.0`）；`H5` 微库存误拒率 `4.72%`（V2.2 `4.44%`，`+0.28pp` 落在 `3.12pp` 2σ 带内），末 5% 尾盘误拒从 `54.92%` 收回到 `40.00%`（V2.2 `26.67%`），乒乓从 `43.0` 降至 `19.0`；`H1` 多跳热点误拒下降 `0.63pp`（`4.92% → 4.29%`）、乒乓 `92.3 → 42.7`。`S3`、`S4`、`S6`、`S7`、`H2`、`H4`、`H5` 存在 `+0.08pp` 至 `+0.71pp` 的小幅误拒权衡。
 
-Part B 由主种子 20261221 确定性生成 30 个新世界（120 次运行）：N 为 2–14，Q 为 16–2,773，非对称 RTT 4–152 ms，本地时钟倍率 0.25×–3.92× 并有中途翻转，15%–40% 退票/释放波（共注入 9,272 次重复退票 RPC，重复生效 0 次），各世界最大非对称丢包 2%–25%，叠加黑洞、分区、崩溃与重启。冻结 V1 与 V2.2 挂在 `DualMonotoneLedger` 适配层上以支持退票，控制律不变。
+Part B 由主种子 20261221 确定性生成 30 个新世界（120 次运行）：N 为 2–14，Q 为 16–2,773，非对称 RTT 4–152 ms，本地时钟倍率 0.25×–3.92× 并有中途翻转，15%–40% 退票/释放波（共注入 9,308 次重复退票 RPC，重复生效 0 次），各世界最大非对称丢包 2%–25%，叠加黑洞、分区、崩溃与重启。冻结 V1 与 V2.2 挂在 `DualMonotoneLedger` 适配层上以支持退票，控制律不变。
 
 | 机制 | 误拒率 均值 / 中位 / 最差 | 未售 均值 / 中位 / 最差 | 线上 KiB 均值 / 中位 / 最差 | 乒乓 均值 / 中位 / 最差 |
 |---|---|---|---|---|
 | CentralLock | 12.01% / 12.91% / 32.76% | 77.1 / 0.0 / 1683 | 250.7 / 251.2 / 596.0 | 0.0 / 0.0 / 0 |
 | ConservationFieldV1 | 16.48% / 16.37% / 55.00% | 37.9 / 1.5 / 1047 | 3232.4 / 2337.1 / 7621.1 | 230.9 / 57.5 / 1676 |
 | ConservationFieldV2（V2.2） | 8.90% / 7.27% / 37.50% | 39.7 / 0.0 / 1022 | 908.8 / 650.4 / 2308.0 | 68.2 / 29.5 / 621 |
-| ConservationFieldV3 | 8.43% / 6.67% / 50.00% | 34.4 / 0.0 / 1022 | 879.4 / 622.3 / 2248.3 | 53.7 / 15.5 / 555 |
+| ConservationFieldV3 | 8.64% / 6.96% / 37.50% | 34.4 / 0.0 / 1019 | 861.5 / 607.0 / 2190.3 | 26.8 / 13.0 / 274 |
 
-V3 对 V2.2 逐世界比较：误拒率 11 胜 6 平 13 负（合并总误拒率 V3 7.10% 对 V2.2 7.52%，2σ 带 0.47pp；30 个世界中仅 `W22` 超出 2σ 带，极小库存黑洞世界 `W25` `N=9, Q=16` 单世界最差误拒 37.50% → 50.00%），未售 5 / 24 / 1（总未售 1,033 对 1,192，0 个世界超出 `V2.2 + 1` 件），线上 KiB 24 / 1 / 5，乒乓 16 / 6 / 8。CentralLock 误拒率偏高主要来自分区和黑洞把客户端与节点 0 隔开；它的线上字节最少，乒乓为 0。全部 341 次运行（Part A 171、Part B 120、负/正对照 20、实时偏斜 30）超卖、泄漏、残留在途、账本漂移、重复退票生效均为 0，线上报文 V2.2 521,177 个、V3 506,021 个全部为纯整数无时间字段；`experiment.py` 与 `blind_eval.py` 运行前后 SHA-256 一致。
+V3 对 V2.2 逐世界比较：误拒率 **14 胜 6 平 10 负**（合并总误拒率由旧版 V3 的 `7.10%` 降至 **5.44%**，优于 V2.2 的 `7.52%`，2σ 带 `0.44pp`），`chaos_fuzz.py` 已内置逐世界严格 `>2σ` 回归门禁且 **0/30** 个世界违规（`W22` 误拒由 `4.31%` 降至 `1.92%` 优于 V2.2 的 `2.46%`；极小库存黑洞世界 `W25` `N=9, Q=16` 由 `50.0%` 降至 `37.5%` 与 V2.2 持平）；未售 `6 / 21 / 3`（总未售 1,031 对 1,192，0/30 个世界超出 `V2.2 + 1` 件），线上 KiB **25 胜 2 平 3 负**，乒乓 **24 胜 4 平 2 负**（均值 68.2 → 26.8，最差 621 → 274）。CentralLock 误拒率偏高主要来自分区和黑洞把客户端与节点 0 隔开；它的线上字节最少，乒乓为 0。全部 **341/341** 次运行（Part A 171、Part B 120、负/正对照 20、实时偏斜 30）超卖、泄漏、残留在途、账本漂移、重复退票生效均为 0，线上报文 V2.2 521,177 个、V3 **497,876** 个全部为纯整数无时间字段；`experiment.py` 与 `blind_eval.py` 运行前后 SHA-256 一致。
 
-### #3 协议级零全局时间 TLA+：去预言机活性、8 项逐节点弱公平与纯物理离散 Lyapunov 下降
+### #3 协议级零全局时间 TLA+：零语义剪枝、8 项逐节点弱公平与辅助 Lyapunov 下降
 
-[ConservationFieldProtocol.tla](formal/ConservationFieldProtocol.tla) 在无任何丢包预言机、无全局 `InFlight` 偷看、无人工转移燃料上限的前提下建模完整异步协议：2 个节点 × 2 个资源维度，节点 1 初始持有 `<<2,1>>`、节点 2 持有 `<<0,1>>`，订单为 `[1,1]` 捆绑。模型包含每个 `(节点, 维度)` 的双单调 WAL（`wal_consumed`、`wal_returned`、`wal_sent`）、基于持久化集合并集 `applied_refunds` 的并发幂等退票与客户端 `RetryRefundRPC` 重试、崩溃清空的易失 `recv` 与按累计高水位愈合、规模无关的本地字典序印章 `NodeStamp(i) = <<epoch[i], IF healing[i] THEN 0 ELSE 1, dem[i], DurableWalCounter(i)>>`、基于本地 `unacked_ctrl` / `need_ack` 的无时间非确定重传、无除法叉积因果切面转移、严格 DAG 定向的二维互补合并，以及保持静止态完备性的显式 `IdleStep` 口吃转换。
+[ConservationFieldProtocol.tla](formal/ConservationFieldProtocol.tla) 在无任何丢包预言机、无全局 `InFlight` 偷看、无人工转移燃料上限、且 `WireBufferConstraint` 零协议语义剪枝（仅保留纯基数/计数有限化上界：`dem[1]+dem[2] <= MaxTotalDem`、`(dem[1]+dem[2])+refunds <= MaxTotalEvents`、`Cardinality(InFlight) <= MaxInFlight`、`\A i,j,d : wal_sent[i][j][d] <= EdgeSentCap`，零引用 `unacked_ctrl`/`tx_pkt`/`obs_stamp`/`obs_recv`/`recv`/`epoch`/`NodeStamp`）的前提下建模完整异步协议。`EdgeSentCap` 已彻底移出 `LocalEdgeFlowReady` 动作守卫与 `TypeOK`，严格作为模型检查有限化 `CONSTRAINT`；全部 4 个正向穷举切片的自然发送峰值均为 `max_edge_sent = 2 < EdgeSentCap(4)`，未触及任何上界截断。
 
-正向配置取 `MaxDem=2, EdgeCap=1, EdgeSentCap=4, MaxDrops=2, MaxDups=2, MaxCrashes=1, MaxFaults=2, MaxRefunds=2`；活性仅在 **8 项逐节点弱公平** `\A i \in Nodes : WF_vars(NodeProgress(i)) /\ WF_vars(NodeRetransmit(i)) /\ WF_vars(DeliverCtrlTo(i)) /\ WF_vars(DeliverAckTo(i))` 下检查（不对需求到达、退票、重试或故障施加任何公平假设）。[独立 Python 检查器](formal/verify_protocol_liveness.py)只用标准库，以 BFS 穷举、迭代 Tarjan SCC 判定 8-WF Büchi 接受环并逐边核验 Lyapunov 严格下降。[官方 Java TLC2 与 Python 的记录](results/tla_protocol_verification.txt)中，四个配置的不同状态数、生成状态数、搜索深度与结论逐位一致。
+模型仍为 2 节点 × 2 维资源（节点 1 初始 `<<2,1>>`、节点 2 初始 `<<0,1>>`，订单 `[1,1]` 捆绑），涵盖双单调 WAL、基于集合并集 `applied_refunds` 的并发幂等退票与 `RetryRefundRPC` 重试、崩溃清空易失 `recv` 后的累计重放愈合、无全局时钟的 `NodeStamp(i)`、`unacked_ctrl`/`need_ack` 重传、无除法叉积因果转移、严格 DAG 定向的二维互补合并与显式 `IdleStep`。终止性与活性（`ConditionalDepletion`、`EventualQuiescence`）由官方 TLC2 时序检查与[独立 Python 检查器](formal/verify_protocol_liveness.py)的 **Tarjan SCC + 8 项逐节点弱公平**（`\A i \in Nodes : WF_vars(NodeProgress(i)) /\ WF_vars(NodeRetransmit(i)) /\ WF_vars(DeliverCtrlTo(i)) /\ WF_vars(DeliverAckTo(i))`）直接证明；纯物理离散 Lyapunov 势函数 `Φ`（`LyapunovDescentProp`）作为**辅助性质**在全部正向协议推进边上逐边核验严格单调下降（4 个正向切片违规均为 0）。[官方 Java TLC2 与 Python 的记录](results/tla_protocol_verification.txt)中，7 个穷举切片的状态数、深度与结论逐位一致，Python 跑完 7 个切片耗时 `78.24 s`。
 
-| 正向配置 | 不同状态数 | 生成状态数 | 深度 | TLC 退出码 | 检查项 |
-|---|---:|---:|---:|---:|---|
-| `ConservationFieldProtocol.cfg` | 407,062 | 2,258,237 | 42 | 0 | 不变量 `SafetyInv`、`TypeOK`、`NoOversell`、`ExactMassConservation`、`CausalRecvBound`、`ValidRefundBound`、`MonotoneWAL`、`NoChiralPingPong`；时序性质 `MonotoneLedger`、`LyapunovDescentProp`、`ConditionalDepletion`、`EventualQuiescence` |
+| 穷举切片配置（`EdgeCap=1, EdgeSentCap=4` 仅在 `CONSTRAINT`） | 不同状态数 | 生成状态数 | 深度 | TLC2 退出码 | Python 一致性 | 关键观测与结论 |
+|---|---:|---:|---:|---:|---|---|
+| `ConservationFieldProtocol.cfg`（Base：`Drops=1, Dups=1, Crashes=1, Faults=1, Refunds=0`） | 145,461 | 658,558 | 42 | 0 | EXACT | PASS；`max_edge_sent=2<4`，前向边 306,751，非平凡 SCC 57,034（最大 4），互补合并 1,835、因果转移 2,538、负余额愈合 11,163 |
+| `ConservationFieldProtocol_DropDup.cfg`（`Drops=2, Dups=2, Faults=2`） | 60,559 | 324,714 | 35 | 0 | EXACT | PASS；`max_edge_sent=2<4`，前向边 123,874，`drop+drop=12,395`、`dup+dup=8,094`、`drop+dup=15,286` |
+| `ConservationFieldProtocol_CrashReboot.cfg`（`MaxTotalDem=2, Drops=1, Dups=1, Crashes=1, Faults=2`） | 133,799 | 702,156 | 34 | 0 | EXACT | PASS；`max_edge_sent=2<4`，前向边 276,125，`drop+crash=60,241`、`dup+crash=38,139`、`post_crash_healed=58,400` |
+| `ConservationFieldProtocol_ConcurrentRefund.cfg`（`Dups=1, Faults=1, Refunds=2`） | 195,018 | 1,277,909 | 36 | 0 | EXACT | PASS；`max_edge_sent=2<4`，前向边 445,315，`ooo_r2_without_r1=69,508`、同/跨节点双退票 `30,035/12,456`、并发在途退票 `57,842` |
+| `ConservationFieldProtocol_NoCoalesce.cfg`（负对照 A：`ENABLE_COALESCE=FALSE`） | 5,489 | 22,551 | 31 | 13 | EXACT | 预期违反活性（`ConditionalDepletion`/`EventualQuiescence`）；11 状态饥饿茎落入显式 `IdleStep` 公平口吃环 |
+| `ConservationFieldProtocol_PingPong.cfg`（负对照 B：`ALLOW_PINGPONG=TRUE`） | 1,696 | 5,247 | 15 | 12 | EXACT | 预期违反不变量 `NoChiralPingPong`（违反态 `max_edge_sent=1<4`，搜索图峰值 `2<4`）；15 状态同步反向 `[1,0]<->[0,1]` 互换反例 |
+| `ConservationFieldProtocol_NaiveRefund.cfg`（负对照 C：`NAIVE_REFUND=TRUE, Dups=1, Refunds=1`） | 4,375 | 13,380 | 13 | 12 | EXACT | 预期违反不变量 `NoOversell`；13 状态重复退票重试 ABA 轨迹，依次破坏 `MonotoneWAL`、`ExactMassConservation`、`NoOversell` |
 
-纯物理离散 Lyapunov 势函数（不含任何故障预算或人工燃料计数器）为 `Φ = 10000000·L1_UnconsumedSupply + 1000000·L1_HealingNodes + 20000·L2_EventSyncLag + 50·L3_StockMisalignment + 15·L4_DeliveryGap + L4_WireCascade`：`Φ_init = 40,139,750`，在全部 601,293 条正向协议推进边（`IsForwardProtocolTransition`）上严格单调下降，违规 0；Tarjan Büchi 检查覆盖 130,102 个非平凡 SCC（最大尺寸 2，对应未确认重传与重复包吸收，均被 8 项弱公平逃逸），`ConditionalDepletion` 与 `EventualQuiescence` 均成立。非空洞性检查：自然边累计发送峰值 `max_edge_sent = 2 < EdgeSentCap(4)`（无边界截断），互补合并 2,129 步、因果转移 3,961 步、主动重传 94,583 步；乱序先到 `r2` 状态 141,676 个、同节点双退票 62,386 个、跨节点双退票 26,474 个、退票重试 92,060 步、在途并发退票 77,246 步；复合故障状态 `drop+crash` 195,141 个、`dup+crash` 89,824 个、`drop+drop` 10,993 个、`dup+dup` 4,819 个、`drop+dup` 11,072 个，负余额愈合中 22,487 个、崩溃愈合完成 202,727 个；同链路双包乱序 40,766 个、双向交叉双包 7,511 个、陈旧印章拒收 167,759 次。
-
-| 负对照 | 预期缺陷 | TLC 结果（退出码） | TLC 不同/生成（深度） | Python 不同/生成（深度） | 反例 |
-|---|---|---|---:|---:|---|
-| `_NoCoalesce.cfg` | 关闭互补合并，`[1,0]+[0,1]` 拆分饥饿 | `ConditionalDepletion`、`EventualQuiescence` 违反（13） | 372/1,329（24） | 372/1,329（24） | 11 状态饥饿茎落入显式 `IdleStep` 公平口吃环 |
-| `_PingPong.cfg` | `ALLOW_PINGPONG=TRUE, EdgeSentCap=2`，真实单调 WAL 双向互换耗尽边容量 | `ConditionalDepletion`、`EventualQuiescence` 违反（13） | 581/2,137（45） | 581/2,137（45） | 45 状态对冲茎耗尽 `max_edge_sent=2` 后落入 `IdleStep` 环（含 4 个违反 `NoChiralPingPong` 状态） |
-| `_NaiveRefund.cfg` | 退票改为可变 `consumed -= 1` 且不去重 | `NoOversell` 违反（12） | 1,399/4,695（13） | 1,399/4,695（13） | 13 状态重复退票重试 ABA 轨迹，依次违反 `MonotoneWAL`、`ExactMassConservation`、`NoOversell` |
-
-官方 Java TLC2 以单 worker 跑完正向配置耗时 18 分 19 秒，Python 检查器跑完四个配置合计 46.89 s。
+- **未切分联合全多故障模拟（#8）**：`ConservationFieldProtocol_FullMultiFault.cfg`（同时开启 `Drops=2, Dups=2, Crashes=1, Faults=2, Refunds=2`）在官方 TLC2 `-simulate num=2500 -depth 80 -seed 20261222` 下检查 **2,500 条轨迹 / 373,942 个状态**，退出码 **0**，零违规。
+- **无界乒乓发散与有限 `CONSTRAINT` 截断的区分**：在 `PingPong` 负对照中，由于单调 WAL `wal_sent` 严格递增且 `EdgeSentCap` 不在协议守卫内，在无界状态空间下未加因果秩 DAG 定向的双向互换会单调发散（`wal_sent → ∞`）；在有限模型检查中，`CONSTRAINT wal_sent <= EdgeSentCap` 仅截断探索边界，而不构成协议层的边容量死锁，因此 `NoChiralPingPong` 直接在深度 15、`max_edge_sent=1 < 4` 处捕获违规（退出码 12）。
 
 ### #4a macOS 真盘屏障：F_FULLFSYNC 对比 fsync(2) 与组提交
 
-[wal.go](go-proto/wal.go) 新增与批处理策略正交的 `BarrierMode`。[wal_sync_darwin.go](go-proto/wal_sync_darwin.go) 直接调用 `fcntl(F_FULLFSYNC)`，遇 `ENOTSUP` 等错误时失败关闭，不像 `os.File.Sync` 那样回退到 `fsync(2)`；`SyncFsync` 为原始 `fsync(2)`，在 macOS 上只把数据交给磁盘、不清空盘内易失缓存。[wal_sync_other.go](go-proto/wal_sync_other.go) 在非 darwin 平台两种模式都使用 `os.File.Sync`。[wal_test.go](go-proto/wal_test.go) 为每个子基准使用独立 APFS 文件隔离测量四象限矩阵与并发扩展（`go1.26.2 darwin/arm64`）：
+[wal.go](go-proto/wal.go) 新增与批处理策略正交的 `BarrierMode`。[wal_sync_darwin.go](go-proto/wal_sync_darwin.go) 直接调用 `fcntl(F_FULLFSYNC)`，遇 `ENOTSUP` 等错误时失败关闭，不像 `os.File.Sync` 那样回退到 `fsync(2)`；`SyncFsync` 为原始 `fsync(2)`，在 macOS 上只把数据交给磁盘、不清空盘内易失缓存。[wal_sync_other.go](go-proto/wal_sync_other.go) 在非 darwin 平台两种模式都使用 `os.File.Sync`。[wal_test.go](go-proto/wal_test.go) 为每个子基准使用独立 APFS 文件隔离测量四象限矩阵与并发扩展（`go1.26.3 darwin/arm64`）：
 
 | 原语（200 次追加 76 B + 刷盘） | P50（ms） | P99（ms） | 均值（ms） |
 |---|---:|---:|---:|
-| `fsync(2)` | 0.051 | 0.094 | 0.053 |
-| `os.File.Sync` | 3.812 | 5.078 | 3.484 |
-| `fcntl(F_FULLFSYNC)` | 3.884 | 4.815 | 3.214 |
+| `fsync(2)` | 0.022 | 0.048 | 0.024 |
+| `os.File.Sync` | 2.886 | 4.801 | 2.327 |
+| `fcntl(F_FULLFSYNC)` | 2.924 | 4.326 | 2.629 |
 
 | 模式（2,048 笔，独立 APFS 文件） | 并发数 | 吞吐（ops/s） | 刷盘次数 | 每次刷盘笔数 | P50（ms） | P99（ms） | 恢复 | 超卖 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 逐笔 `fsync(2)` | 64 | 25,051.5 | 2,048 | 1.00 | 1.683 | 6.274 | 2,048/2,048 | 0 |
-| 组提交 `fsync(2)` | 64 | 84,521.3 | 58 | 35.31 | 0.207 | 3.888 | 2,048/2,048 | 0 |
-| 逐笔 `F_FULLFSYNC` | 64 | 400.0 | 2,048 | 1.00 | 141.810 | 302.238 | 2,048/2,048 | 0 |
-| 组提交 `F_FULLFSYNC` | 64 | 10,501.5 | 48 | 42.67 | 4.955 | 15.394 | 2,048/2,048 | 0 |
-| 组提交 `F_FULLFSYNC` | 256 | 31,314.4 | 13 | 157.54 | 6.736 | 13.511 | 2,048/2,048 | 0 |
+| 逐笔 `fsync(2)` | 64 | 30,389.1 | 2,048 | 1.00 | 2.016 | 4.257 | 2,048/2,048 | 0 |
+| 组提交 `fsync(2)` | 64 | 144,791.3 | 79 | 25.92 | 0.353 | 1.157 | 2,048/2,048 | 0 |
+| 逐笔 `F_FULLFSYNC` | 64 | 438.1 | 2,048 | 1.00 | 141.986 | 188.874 | 2,048/2,048 | 0 |
+| 组提交 `F_FULLFSYNC` | 64 | 15,004.4 | 55 | 37.24 | 3.888 | 6.830 | 2,048/2,048 | 0 |
+| 组提交 `F_FULLFSYNC` | 256 | 57,852.8 | 15 | 136.53 | 4.101 | 6.175 | 2,048/2,048 | 0 |
 
-64 并发下，组提交 `F_FULLFSYNC` 吞吐为逐笔 `F_FULLFSYNC` 的 **26.3 倍**，物理刷盘从 2,048 次降到 48 次（减少 **42.7 倍**），P99 从 **302.238 ms** 降到 **15.394 ms**；扩展到 256 并发后吞吐升至 **31,314.4 ops/s**（13 次刷盘，每批 157.54 笔，P99 13.511 ms）；组提交 `fsync(2)` 为逐笔 `fsync(2)` 的 **3.4 倍**。逐笔 `fsync(2)` 比逐笔 `F_FULLFSYNC` 快 **62.6 倍**，但这部分速度来自未清空盘内易失缓存，不能视为掉电持久。
+64 并发下，组提交 `F_FULLFSYNC` 吞吐为逐笔 `F_FULLFSYNC` 的 **34.2 倍**，物理刷盘从 2,048 次降到 55 次（减少 **37.2 倍**），P99 从 **188.874 ms** 降到 **6.830 ms**；扩展到 256 并发后吞吐升至 **57,852.8 ops/s**（15 次刷盘，每批 136.53 笔，P99 6.175 ms）；组提交 `fsync(2)` 为逐笔 `fsync(2)` 的 **4.8 倍**。逐笔 `fsync(2)` 比逐笔 `F_FULLFSYNC` 快 **69.4 倍**，但这部分速度来自未清空盘内易失缓存，不能视为掉电持久。
 
-### #4b 1,000 SKU 64 位鉴权共享 UDP 通道、耦合捆绑反饥饿与持久化意图恢复
+### #4b 1,000 SKU 64 位鉴权共享 UDP 通道、耦合捆绑反饥饿、逐对端愈合与持久化意图恢复
 
 [multikey.go](go-proto/multikey.go)（`mkVersion=2`）将全部计数器扩展为非退化 64 位整数，把多个 SKU 的增量复用到同一条经 X25519 + `ClusterID` HMAC-SHA256 鉴权的整数帧通道（支持多对端直连 `routes`）：帧头 57 B，每个增量 52 B，每帧最多 21 个增量，最大帧 `1,149 B + 32 B HMAC = 1,181 B ≤ 1,200 B`，全部字段在 `int64` 范围内强制规范重编码。[multikey_test.go](go-proto/multikey_test.go) 中，3 个节点在同一测试进程内经本机回环 UDP 故障代理通信（4% 丢包、2% 重复、1 ms/4 ms 非对称延迟加 0–3 ms 抖动），WAL 为组提交 `F_FULLFSYNC`。1,000 个 SKU 各 6 件，6,000 笔单件订单在两种通道下都 6,000/6,000 成交，`send_err=0`，超卖、泄漏、在途均为 0，WAL 重放精确。
 
 | 通道 | 数据报 | 载荷 KiB | 含 IPv4/UDP KiB | 保活包 | 增量 | 增量/帧 | 最大帧（B） | 排空（ms） | WAL 刷盘 | 合规/捕获 | 丢包 | 重复 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 共享通道（1 条） | 1,274 | 1,413.6 | 1,448.5 | 6 | 25,657 | 20.14 | 1,181 | 220 | 53 | 1,274/1,274 | 55 | 18 |
-| 每 SKU 一条（1,000 条） | 41,089 | 5,657.2 | 6,780.7 | 4,938 | 41,077 | 1.00 | 141 | 596 | 93 | 41,089/41,089 | 1,594 | 796 |
+| 共享通道（1 条） | 1,276 | 1,430.1 | 1,465.0 | 0 | 25,979 | 20.36 | 1,181 | 251 | 46 | 1,276/1,276 | 55 | 18 |
+| 每 SKU 一条（1,000 条） | 48,438 | 6,669.0 | 7,993.5 | 5,416 | 48,424 | 1.00 | 141 | 1,478 | 95 | 48,438/48,438 | 1,871 | 947 |
 
-64 位帧与 32 B 鉴权标签下，共享通道的数据报仍减少 **32.3 倍**（不计保活 **28.5 倍**），载荷字节减少 **4.0 倍**，含 28 B IPv4/UDP 包头的线上字节减少 **4.7 倍**。
+64 位帧与 32 B 鉴权标签下，共享通道的数据报减少 **38.0 倍**（不计保活 **33.7 倍**），载荷字节减少 **4.7 倍**，含 28 B IPv4/UDP 包头的线上字节减少 **5.5 倍**。
 
-耦合多键捆绑与崩溃恢复涵盖三组契约测试：
+耦合多键捆绑与崩溃恢复涵盖四组契约测试：
 
-- **双单调耦合捆绑与释放**（`TestCoupledVectorGroupsDualMonotone`）：2 个节点、4 个键，每键库存 20。各键独立转移时 28 个捆绑只完成 12 个，16 个半成品捆绑滞留 32 件；耦合向量组在 37 ms 内完成 20/20 个四段捆绑（滞留 0），节点 0 执行 8 次 `ReleaseGroup`（每键 `Returned` 0 → 8）后节点 1 在 34 ms 完成积压 8/8，再释放 3 组并新增 3 组在 47 ms 全部完成（总转移 84 件，合规报文 44/44，终态在用捆绑 20 个，`consumed=[23,8]`、`returned=[8,3]`，WAL 重放与重启精确）。
+- **双单调耦合捆绑与释放**（`TestCoupledVectorGroupsDualMonotone`）：2 个节点、4 个键，每键库存 20。各键独立转移时 28 个捆绑只完成 12 个，16 个半成品捆绑滞留 32 件；耦合向量组在 42 ms 内完成 20/20 个四段捆绑（滞留 0），节点 0 执行 8 次 `ReleaseGroup`（每键 `Returned` 0 → 8）后节点 1 在 28 ms 完成积压 8/8，再释放 3 组并新增 3 组在 32 ms 全部完成（总转移 84 件，合规报文 34/34，终态在用捆绑 20 个，`consumed=[23,8]`、`returned=[8,3]`，WAL 重放与重启精确）。
 - **不可满足捆绑反饥饿与 `(rank, nodeID)` 确定性授权**（`TestMultiKeyAntiStarvationAndPriorityOrder`）：`allocateGrants()` 按 `(rank, nodeID)` 严格排序，3 节点反例 A1（空仓节点请求不可能的 `{0,1,2}` 捆绑）与 A2（持 `Key0` 节点请求不可能的 `{0,1,2}` 捆绑）均不截留库存，其他节点顺利完成可满足的 `{0,1}` 捆绑（`stranded=0`）。
 - **持久化捆绑意图恢复、`ErrEpochHash` 与伪造 UDP 拒收**（`TestMultiKeyValidationCrashRebootAndSpoofedUDP`）：捆绑意图写入 WAL（`mkRecIntent` / `mkRecCancel`）并校验纪元哈希（篡改或不匹配返回 `ErrEpochHash`）；崩溃重启后拦截 4 个伪造 UDP 包，将 `recv` 愈合至 `[0,2]`，并在 `epoch=3` 自动完成崩溃前持久化的意图订单 `#104`。
+- **离线对端下的逐对端愈合与非赤字键放行**（`TestMultiKeyPerPeerHealingWithDeadPeer`）：将愈合门控细化为逐对端 `p.healing`，并在 `plan()` 中跳过负余额赤字键而不阻塞健康键；节点 A 重启（`A.Epoch=2`）且对端 C 持续离线时，`A.Healing=[false, false, true]`、`A.Avail=[0, -2, 0]`，存活对端 B 与 A 仍双向正常完成非赤字键转移（`A.Sent[B]=[3,0,0]`、`B.Sent[A]=[0,0,4]`，`46/46` 零时间线协议合规，超卖与泄漏均为 0）。
 
 ### #5 纯标准库 Ed25519 签名凭据链、集群域分离、严格多数法定人数与离线僵尸对账
 
@@ -387,10 +397,9 @@ V3 对 V2.2 逐世界比较：误拒率 11 胜 6 平 13 负（合并总误拒率
 
 ## Honest Limitations（适用边界与剩余限制）
 
-- **恢复与网络**。负余额表明部分收款尚未重建，余额非负也不能证明所有历史收款已经到账。迟到的旧包可能先到，恢复依赖累计重放和链路最终可达；分区期间无法收回已扣减的转出。虽然已补齐 300 ms 高 RTT 测距收敛测试、X25519 + `ClusterID` HMAC-SHA256 报文鉴权与多对端直连 `routes`，但所有网络测试仍在本机回环与故障代理上运行，尚未在真实跨机房公网 WAN 的物理丢包、长分区与拥塞下实测；1,000 SKU 与多键捆绑节点仍在同一测试进程内经本机回环 UDP 通信。
-- **存储与持久性**。`F_FULLFSYNC` 与 `fsync(2)` 虽已采用每个子基准独立 APFS 文件隔离，并补齐 76 B `RecordCommit` 提交尾帧与目录 `syncDir`，但数据仍只在一台 Mac（`go1.26.2 darwin/arm64`）的 APFS 内置盘上测得，吞吐和延迟随系统负载波动（同一份日志中 64 并发组提交 `F_FULLFSYNC` 在 4,096 笔与 2,048 笔测试里分别为 9,551.8 和 10,501.5 ops/s）。尚未做真实硬件断电（power-cut）或盘体损坏测试；非 darwin 平台两种屏障模式均使用 `os.File.Sync`。
-- **签名凭据与隔离**。`node.go` 与 `wal.go` 已接入运行时签名凭据链与跨重启 `EpochCarry` 持久化，核销流程也已支持 `PriorReissued` 级联坏盘核销，但独立的 `multikey.go` 多键引擎尚未接入签名凭据链。测试密钥仍由 `ed25519.GenerateKey` 在内存中临时生成，未实现 HSM/KMS 托管、密钥持久化、轮换与吊销，也未包含在线 M-of-N 运维协调服务；无永久隔离时的敞口上限由运维设定，补偿契约需业务系统实际执行订单补偿。
-- **向量守恒场**。虽已移除理想 `sync` 捷径、改为内存易失 `recv` 崩溃清空、逐笔实算 `seat_audit()` 换座校验并扩展到 3/4 节点去中心化 N 路合并（440 次主运行），但 WAL 和崩溃仍为内存事件模拟，不含磁盘与 CPU 延迟，也没有实时选座或全局 FIFO。贪心的 `CentralLock` 不是离线最优。`V8` 相对独立标量场的 +2 单在种子波动内，仍比 `CentralLock` 少 137 单；在 `V2`–`V5`、`V8` 上线上字节高约 16%–30%。固定输入重放一致不代表实时调度一致，结果只覆盖上述负载，不含吞吐保证。
-- **自适应 V3**。已明确区分模型推导项与以 `e`、`ln`、1σ/3σ 构造的调优参数（这些仍是工程建模选择，无理论最优性证明），本地唤醒、扇出、探测间隔和测距比仍为保留结构常数。补齐右删失视界下界后 `S7_N20` 未售（0.33 件）与 `H5` 误拒（+0.28pp）已收回，但 V3 并非全面占优：Part A 误拒 3 胜 9 平 7 负、`S7_N20` 乒乓升至 129.3、`H5` 末 5% 误拒为 54.92%；Part B 逐世界误拒 11 胜 6 平 13 负（`W22` 超出 2σ 带，极小库存黑洞世界 `W25` 最差误拒 50.00%）。30 个混沌世界由单一主种子生成，V1 与 V2.2 经适配层参评。
-- **形式化证明范围**。协议级模型已移除丢包预言机、全局 `InFlight` 观察和人工转移燃料上限，改为 8 项逐节点弱公平与纯物理 Lyapunov 势函数，但穷举结论仍只覆盖 `2 节点 × 2 维`、`MaxDem=2`、`EdgeCap=1`、`EdgeSentCap=4`、`MaxDrops=2`、`MaxDups=2`、`MaxCrashes=1`、`MaxFaults=2`、`MaxRefunds=2` 的有界配置。活性依赖有限故障/退票预算与 8 项弱公平假设；Lyapunov 层级权重仍为选定的字典序系数。Python 检查器是独立手写实现，与 TLC 的计数逐位一致不等于形式化等价证明；尚未证明任意 `N`、`K` 规模下的安全与活性，也未建立 Go/Python 代码到 TLA+ 模型的形式化精化证明。
-- **规模**。当前使用固定成员，每节点维护 O(N) 条边，仿真全局审计为 O(N²)。核心 `node.go` 仍为单种库存，多 SKU 与跨键原子捆绑在独立的 `multikey.go` 引擎中实现，目前测到 3 节点 × 1,000 SKU 与 3 节点多键捆绑。动态成员扩缩容和跨节点客户端下单重试幂等去重仍待实现。
+- **形式化证明范围**。协议级模型已实现零协议语义剪枝（`WireBufferConstraint` 仅含纯基数/计数上界）并将 `EdgeSentCap` 移出动作守卫，但穷举结论仍仅覆盖有界 `2 节点 × 2 维` 切片（4 个正切片 + 3 个负对照）；未切分的联合全多故障配置 `_FullMultiFault.cfg` 为 TLC2 `2,500` 条轨迹 `-simulate` 抽样而非穷举。活性依赖有限故障/退票预算与 8 项弱公平假设（Lyapunov 仅作辅助性质，层级权重为选定的字典序系数）；有限 `CONSTRAINT wal_sent <= EdgeSentCap` 仅用于模型检查状态空间有限化，不等同于任意 `N`、`K` 规模的无界安全/活性证明，也尚未建立 Go/Python 实现到 TLA+ 模型的形式化精化证明。
+- **自适应 V3 的剩余权衡**。明确区分模型推导项、工程调优参数（以 `e`/`ln`/1σ/3σ 构造，无理论最优性证明）与保留结构常数，不宣称全面占优或“零常数”。本轮收紧后 `S7`/`S8` 乒乓与 Part B 合并误拒率（`5.44%`）明显改善且逐世界 `>2σ` 违规清零（`0/30`），但仍存在权衡：Part A 误拒 `1 胜 11 平 7 负`、`H5` 末 5% 尾盘误拒为 `40.00%`（V2.2 `26.67%`）、`S7_N20` 乒乓为 `40.0`（V2.2 `37.0`），Part B 逐世界误拒 `14 胜 6 平 10 负`（极小库存黑洞世界 `W25` 最差误拒 `37.50%`）。30 个混沌世界由单一主种子生成，V1 与 V2.2 经适配层参评。
+- **多键引擎、WAL 与重启边界**。在 `multikey.go` 中，若某对端永久离线且尚未经过正式退役/隔离，其陈旧的最后已知 `Avail` 快照可能让本地捆绑的软预留持续占住等待配额，直至对该对端完成退役/隔离；静态 `(rank, nodeID)` 确定性优先级尚未引入老化（aging）机制来消除极端长队列下的偏置。WAL 仅安全截断未提交零块/尾帧，若物理崩溃造成跨磁盘扇区非对齐损坏尾帧，恢复路径会显式返回 `errCorrupt`（牺牲自动可用性以守住零静默损坏）；节点重启后在极短窗口内仍可能暂态接收同纪元迟到旧帧（由累计单调高水位幂等吸收，不产生超卖）。
+- **恢复、网络与硬件测试**。负余额表明部分收款尚未重建，余额非负也不能证明所有历史收款已经到账；迟到旧包可能先到，分区期间无法收回已扣减转出。尽管已补齐 300 ms WAN 测距收敛、运行期 LAN→300 ms RTT 跳变重收敛、X25519 + `ClusterID` HMAC-SHA256 鉴权与逐对端愈合，所有网络测试仍在本机回环与故障代理上仿真，尚未在真实跨机房公网 WAN 下实测；1,000 SKU 与多键捆绑节点仍在同一测试进程内经本机回环 UDP 通信。`F_FULLFSYNC` 与 `fsync(2)` 数据仅来自单台 Mac（`go1.26.3 darwin/arm64`）APFS 内置盘，吞吐和延迟随系统负载波动（同一日志中 64 并发组提交 `F_FULLFSYNC` 在 4,096 笔与 2,048 笔测试中分别为 `13,182.8` 和 `15,004.4 ops/s`），尚未做真实硬件断电（power-cut）或盘体损坏测试；非 darwin 平台两种屏障模式均使用 `os.File.Sync`。
+- **签名凭据与隔离**。`node.go` 与 `wal.go` 已接入运行时签名凭据链与跨重启 `EpochCarry` 持久化，核销流程已支持 `PriorReissued` 级联坏盘核销，但独立的 `multikey.go` 多键引擎尚未接入签名凭据链。测试密钥仍由 `ed25519.GenerateKey` 在内存中临时生成，未实现 HSM/KMS 托管、密钥持久化、轮换与吊销，也未包含在线 M-of-N 运维协调服务；无永久隔离时的敞口上限由运维设定，补偿契约需业务系统实际执行订单补偿。
+- **向量守恒场与规模**。向量守恒场（440/440 主运行）的 WAL 和崩溃仍为内存事件模拟，不含磁盘与 CPU 延迟，无实时选座或全局 FIFO，贪心 `CentralLock` 非离线最优；`V8` 相对独立标量场的 +6 单在种子波动内、仍比 `CentralLock` 少 133 单，`V2`–`V5`、`V8` 上线上字节高约 18%–59%，固定输入重放一致不代表实时调度一致。整体原型使用固定成员（每节点 `O(N)` 条边，仿真全局审计 `O(N²)`），单键核心 `node.go` 与多键引擎 `multikey.go` 独立实现（已测至 3 节点 × 1,000 SKU 与 3 节点多键捆绑）；动态成员扩缩容与跨节点客户端下单重试幂等去重仍待实现。

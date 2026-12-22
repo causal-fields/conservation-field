@@ -80,7 +80,7 @@ def seat_audit(orders, legs, C, K):
 
 class ZeroTimeWireAuditor:
     required = frozenset('t f e q h s r a c'.split())
-    optional = frozenset('p aq d b g w'.split())
+    optional = frozenset('p aq d b g w u'.split())
 
     def __init__(self, n, K):
         self.n, self.K = n, K
@@ -91,7 +91,7 @@ class ZeroTimeWireAuditor:
         assert self.required <= m.keys() <= self.required | self.optional
         assert type(m['t']) is str and m['t'] in ('ST', 'PL') and m['f'] == i
         for key, value in m.items():
-            if key in ('s', 'r', 'a', 'c', 'b'):
+            if key in ('s', 'r', 'a', 'c', 'b', 'u'):
                 assert type(value) is tuple and all(type(x) is int and x >= 0 for x in value)
                 if key == 'b':
                     width = self.K + 1
@@ -116,11 +116,12 @@ class Node:
         zero = (0,) * len(init)
         self.sent, self.recv = [zero] * n, [zero] * n
         self.grants, self.accepted = [0] * n, [0] * n
-        # held[j] reserves units for a local blocked bundle until a probe to j
-        # opened after the booking closes. Slot i (own index) holds returned
-        # bundles. One peer's echo must not cancel another peer's hold.
+        # A post-booking echo or a lost-probe budget releases held[j].
+        # Slot i holds locally returned bundles. One peer's echo must not
+        # cancel another peer's hold.
         self.held = [list(zero) for _ in range(n)]
         self.booked = [0] * n
+        self.hold_until = [0] * n
         self.a, self.consumed, self.returned = list(init), list(zero), list(zero)
         self.active = {}
         # Immutable local transactions. Only consumed, returned and sent are
@@ -184,6 +185,7 @@ class Node:
         self.grants, self.accepted = [0] * len(self.sent), [0] * len(self.recv)
         self.held = [list(zero) for _ in self.sent]
         self.booked = [0] * len(self.sent)
+        self.hold_until = [0] * len(self.sent)
         if omit:
             self.wal = [row for row in self.wal if row[0] != omit]
         for kind, key, delta, _ in self.wal:
@@ -387,8 +389,14 @@ class Cut:
     def observe(self, i, j, own, peer):
         # Compare attempts between matched echoes only. Require two successive
         # contrary samples to turn a previously oriented edge. Zero means unset.
-        if self.own >= 0:
-            self.previous = self.own
+        if self.own < 0:
+            # A single miss may predate the first echo. Orient a one-sided
+            # cut immediately, without guessing between two active endpoints.
+            if bool(own) != bool(peer):
+                self.vote = 1 + (i if own else j)
+        else:
+            if own > self.own:
+                self.previous = self.own
             a, b = own - self.own, peer - self.peer
             vote = self.vote
             if a or b:
@@ -430,7 +438,7 @@ class Field:
             node.debit('order', oid, qty)
             node.pressure.pop(qty, None)
             self.audit.confirmed(i, order)
-        elif self.vector and any(a > 0 and v for a, v in zip(node.a, qty)):
+        elif self.vector:
             node.pressure[qty] = node.attempts
         if self.active and not ok and self.last_pulse[i] != self.steps[i]:
             rich = [j for j, m in self.reports[i].items()
@@ -449,10 +457,24 @@ class Field:
         qty = x.wal[-1][2]
         # Do not immediately split a returned bundle with recent local misses.
         if self.vector and any(x.pressure.get(qty, 0) > c.previous for c in self.anchor[i].values()):
-            x.booked[i] = x.seq
-            for k, v in enumerate(qty):
-                x.held[i][k] += v
+            self.reserve(i, i, qty)
         return True
+
+    def reserve(self, i, slot, qty):
+        x = self.nodes[i]
+        if not any(x.held[slot]):
+            # Same local step budget as a lost probe. Only unspent local
+            # stock is held. Neither expiry nor an echo can undo a debit.
+            edge = self.lanes[0].edges[i][slot]
+            x.hold_until[slot] = self.steps[i] + max(edge.limit(), 2 * GAP, 2 * self.n)
+        x.booked[slot] = x.seq
+        for k, v in enumerate(qty):
+            x.held[slot][k] += v
+
+    def reachable(self, i, j):
+        edge = self.lanes[0].edges[i][j]
+        return (j not in self.nodes[i].healing and not self.reports[i][j]['h']
+                and self.steps[i] - edge.last_seen <= max(self.n, 2 * GAP, edge.limit()))
 
     def emit(self, i, j, tag='ST', probe=False, ack=0):
         x = self.nodes[i]
@@ -462,9 +484,17 @@ class Field:
         if self.vector:
             cut = self.anchor[i].get(j, Cut())
             m['d'], m['g'], m['w'] = x.attempts, x.grants[j], cut.vote
+            # Echo progress ages votes, not outstanding demand. Even an empty
+            # gateway must advertise a miss before it can learn the whole pool.
             m['b'] = tuple(v for qty, seen in x.pressure.items()
-                           if seen > cut.previous and not fits(x.a, qty)
-                           and any(a > 0 and q for a, q in zip(x.a, qty)) for v in (*qty, seen))
+                           if not fits(x.a, qty) for v in (*qty, seen))
+            if m['b'] and self.n > 2:
+                # Partition each deficit in donor-ID order at the requesting
+                # node's cut. A donor also subtracts its own unacked debits.
+                before = [p['a'] for peer, p in self.reports[i].items()
+                          if peer < j and self.reachable(i, peer)]
+                if before:
+                    m['u'] = tuple(map(sum, zip(*before)))
         if ack:
             m['aq'] = ack
         if probe:
@@ -494,9 +524,7 @@ class Field:
             after = [a + v - w for a, v, w in zip(free, new, old)]
             for qty in sorted(x.pressure, key=x.pressure.get, reverse=True):
                 if not fits(free, qty) and fits(after, qty):
-                    x.booked[j] = x.seq
-                    for k, v in enumerate(qty):
-                        x.held[j][k] += v
+                    self.reserve(i, j, qty)
                     break
         for k, v in enumerate(new):
             if v > old[k]:
@@ -576,10 +604,8 @@ class Field:
 
     @staticmethod
     def rank(attempts, node):
-        # Attempts never decrease, so a stale report never shows a key above
-        # the sender's current key. Donating only toward a strictly larger key
-        # therefore admits no cycle, even across stale views. bit_length is a
-        # design choice (base-2 aging): keys reorder only when attempts double.
+        # Base-2 aging is a design choice. Attempt counts are monotone, but
+        # claim eligibility can change as the locally visible pool changes.
         return attempts.bit_length(), node
 
     def multileg(self, i, j, qty):
@@ -600,7 +626,7 @@ class Field:
         if flight and e.unacked_step >= 0 and step - e.unacked_step > e.limit():
             self.stalls += 1
             return 0
-        if not e.cycle_bar or e.hold or not e.v_bar:
+        if not e.cycle_bar or e.hold:
             return 0
         return max(0, max(2, math.ceil(2.2 * e.nu_peer() + 1)) - flight - plan[j][k])
 
@@ -609,26 +635,44 @@ class Field:
 
         Pairwise: both sides are short, jointly sufficient and outside the
         ordinary bulk regime, and both endpoints agree on the recipient.
-        N-way: when the donor and the blocked peer cannot cover the bundle
-        alone, every donor holding a missing leg sends it toward a strictly
-        larger (rank, id) key, capped by the per-edge flight limit.
+        N-way: order feasible claims by (rank, id). A donor with no feasible
+        competing claim can contribute even to a lower-ranked peer. Grants
+        share a per-leg deficit budget at the receiver's reported cut.
         Preserve scalar proposals on unrelated edges and resources.
         """
         x, step = self.nodes[i], self.steps[i]
         coupled = {}
         free = [a - b - sum(row[k] for row in plan) for k, (a, b) in enumerate(zip(x.a, x.reserved))]
-        mine = self.rank(x.attempts, i)
-        own = [qty for qty in x.pressure
-               if not fits(x.a, qty) and any(a > 0 and q for a, q in zip(x.a, qty))]
-        for j, m in self.reports[i].items():
-            edge = self.lanes[0].edges[i][j]
+        reports = self.reports[i]
+        pool = [max(0, a) + sum(m['a'][k] for m in reports.values()) for k, a in enumerate(x.a)]
+        own = [q for q in x.pressure if not fits(x.a, q) and fits(pool, q)]
+        mine = self.rank(x.attempts, i) if own else (0, i)
+        # Larger monotone rank wins. Arrival order is not a tie breaker.
+        for j in sorted(reports, key=lambda peer: self.rank(reports[peer]['d'], peer), reverse=True):
+            m = reports[j]
             cut = self.anchor[i].get(j)
-            if (not cut or m['h'] or j in x.healing or
-                    step - edge.last_seen > max(self.n, 2 * GAP, edge.limit())):
+            if not cut or not self.reachable(i, j):
                 continue
             b, width = m['b'], self.K + 1
-            remote = {b[z:z+self.K]: b[z+self.K] for z in range(0, len(b), width)}
-            theirs = self.rank(m['d'], j)
+            blocked = {b[z:z+self.K]: b[z+self.K] for z in range(0, len(b), width)}
+            remote = {q: seen for q, seen in blocked.items() if fits(pool, q)}
+            theirs = self.rank(m['d'], j) if remote else (0, j)
+            earlier = m.get('u', (0,) * self.K)
+            # Apply the same deficit budget to competing scalar proposals.
+            # Leave independent traffic and subsequent successful orders alone.
+            if blocked and max(blocked.values()) == m['d']:
+                for k, amount in enumerate(plan[j]):
+                    if not amount or not any(q[k] for q in blocked):
+                        continue
+                    if not remote and len(reports) == self.n - 1:
+                        limit = 0
+                    elif earlier[k] and remote and m['c'][k] <= max(q[k] for q in remote):
+                        missing = max(q[k] for q in remote) - m['a'][k] - earlier[k]
+                        limit = max(0, missing - (x.sent[j][k] - m['r'][k]))
+                    else:
+                        continue
+                    plan[j][k] = min(amount, limit)
+                    free[k] += amount - plan[j][k]
             # A multi-leg sink keeps its partial legs out of scalar flow toward
             # peers with a smaller key while the remaining legs travel.
             if mine > theirs:
@@ -646,8 +690,8 @@ class Field:
             # Once both sides agree, keep the receiver's complementary units
             # out of counterflow while the missing pieces are travelling.
             if cut.vote == m['w'] == i + 1 or (defer and mine > theirs):
-                for qty, seen in x.pressure.items():
-                    if seen <= cut.previous or not self.complementary(x.a, m['a'], qty):
+                for qty in own:
+                    if not self.complementary(x.a, m['a'], qty):
                         continue
                     for k, v in enumerate(qty):
                         keep = max(0, plan[j][k] - max(0, x.a[k] - v))
@@ -659,7 +703,7 @@ class Field:
                     if not self.complementary(x.a, m['a'], qty):
                         continue
                     deficit = [max(0, v - a) for v, a in zip(qty, m['a'])]
-                    need = [max(0, v - (x.sent[j][k] - m['r'][k]) - plan[j][k])
+                    need = [max(0, v - earlier[k] - (x.sent[j][k] - m['r'][k]) - plan[j][k])
                             for k, v in enumerate(deficit)]
                     if not any(need) or not fits(free, need):
                         continue
@@ -674,7 +718,13 @@ class Field:
             if paired:
                 continue
             for qty in sorted(remote, key=remote.get, reverse=True):
-                if not self.multileg(i, j, qty):
+                gateway = not any(a and v for a, v in zip(m['a'], qty))
+                # A gateway must not pull an assembled ticket away from a
+                # waiting buyer. Ordinary scalar flow still serves excess.
+                if gateway and (qty in x.pressure or (x.attempts and not x.pressure and cut.vote == i + 1)):
+                    continue
+                if not (self.multileg(i, j, qty) or (gateway and sum(bool(v) for v in qty) > 1)
+                        or (x.pressure and not own and self.complementary(x.a, m['a'], qty))):
                     continue
                 legs = 0
                 for k, v in enumerate(qty):
@@ -682,7 +732,7 @@ class Field:
                         continue
                     if theirs < mine and any(q[k] for q in own):
                         continue
-                    want = v - m['a'][k] - (x.sent[j][k] - m['r'][k]) - plan[j][k]
+                    want = v - m['a'][k] - earlier[k] - (x.sent[j][k] - m['r'][k]) - plan[j][k]
                     give = min(want, free[k])
                     if give > 0:
                         give = min(give, self.room(i, j, k, plan, step))
@@ -699,6 +749,11 @@ class Field:
     def wake(self, i, drain):
         self.steps[i] += 1
         x, step = self.nodes[i], self.steps[i]
+        if self.vector:
+            for slot, deadline in enumerate(x.hold_until):
+                if deadline and step > deadline:
+                    x.held[slot] = [0] * self.K
+                    x.hold_until[slot] = 0
         plan = [[0] * self.K for _ in self.nodes]
         coupled_legs = {}
         if not drain and any(v > 0 for v in x.a):
@@ -734,7 +789,7 @@ class Field:
                         coupled = max(coupled, coupled_legs[j, k])
                         edge.served = (edge.key[0], edge.dq)
                 delta = tuple(row)
-                assert all(a - b >= v for a, b, v in zip(x.a, x.reserved, delta))
+                assert all(a - b >= v for a, b, v in zip(x.a, x.reserved, delta) if v)
                 x.debit('send', (j, coupled), delta)
                 self.audit.moved(i, j, delta, coupled)
             if probe or any(row):
@@ -859,7 +914,7 @@ def workload(sc, seed):
 
 class Simulation:
     """Only the harness knows simulation coordinates, skew and fault windows."""
-    def __init__(self, sc, method, seed, record=False, replay=False):
+    def __init__(self, sc, method, seed, record=False, replay=False, initial=None):
         self.sc, self.method = sc, method
         self.rng = random.Random(7919 * seed + 17)
         self.rates = [1.] * sc.n
@@ -875,7 +930,8 @@ class Simulation:
         self.rebooked = 0
         self.down = set()
         self.crashed = self.restored = self.lost_receipts = 0
-        nodes = [Node(row, sc.n) for row in distribute(sc, method)]
+        rows = distribute(sc, method) if initial is None else initial
+        nodes = [Node(row, sc.n) for row in rows]
         self.audit = Auditor(nodes, sc.capacity, sc.rail)
         self.field = Field(nodes, method, self.send, self.audit)
 
@@ -1072,7 +1128,8 @@ def test_wire():
     w.check(0, 1, valid)
     invalid = [dict(ms=1), dict(timestamp=0), dict(rate=1), dict(t='TIME'), dict(p=True),
                dict(s=(1.0, 0)), dict(a=(-1, 1)), dict(r=(0,)), dict(c=(1, False)),
-               dict(b=(0, 0, 1)), dict(b=(1, 1)), dict(w=3), dict(b=(0, 2, .5)), dict(g='1'), dict(d=2.5)]
+               dict(b=(0, 0, 1)), dict(b=(1, 1)), dict(w=3), dict(b=(0, 2, .5)), dict(g='1'), dict(d=2.5),
+               dict(u=(1,)), dict(u=(0, 1.0)), dict(u=(-1, 0))]
     for bad in invalid:
         try:
             w.check(0, 1, {**valid, **bad})
@@ -1105,6 +1162,83 @@ def test_seats():
     except ValueError:
         return
     raise AssertionError('uncolorable clique accepted')
+
+
+def test_partial_healing():
+    nodes = [Node(row, 3) for row in ((0, 0), (2, 0), (0, 2))]
+    audit, wire = Auditor(nodes, (2, 2), True), ZeroTimeWireAuditor(3, 2)
+    queue = []
+
+    def send(i, j, msg):
+        wire.check(i, j, msg)
+        queue.append((j, i, msg))
+
+    field = Field(nodes, VECTOR, send, audit)
+
+    def deliver(block=None):
+        while queue:
+            i, j, msg = queue.pop(0)
+            if block not in (i, j):
+                field.receive(i, j, msg)
+
+    for i, qty in ((1, (2, 0)), (2, (0, 1))):
+        nodes[i].debit('send', (0, 0), qty)
+        audit.moved(i, 0, qty, 0)
+        field.emit(i, 0)
+        deliver()
+    assert field.request(0, (0, (0, 1)))
+    field.restart(0)
+    deliver(block=2)
+    x = nodes[0]
+    assert x.a == [2, -1] and x.healing == {2}
+    for oid in (1, 2):
+        assert not field.request(1, (oid, (1, 0)))
+        deliver(block=2)
+        field.wake(0, False)
+        deliver(block=2)
+    assert x.sent[1] == (1, 0) and x.a == [1, -1]
+    field.emit(0, 2, probe=True)
+    deliver()
+    assert not x.healing and x.a == [1, 0]
+    audit.finish()
+
+
+def test_competing_bundles():
+    # Sell the fourth leg before gossip. Only the three-leg ticket can fit.
+    # The gateway retries just once, well after two idle probe rounds.
+    sc = Case('competing bundles', 3, 4, 1, 80, 4)
+    feasible = (1, 1, 1, 0)
+    requests = [(0, 0, (0, 0, 0, 1), None), (.01, 0, (1, 1, 1, 1), None),
+                (.02, 2, feasible, None), (75, 2, feasible, None)]
+    packets = 0
+    for initial in (((1, 0, 0, 1), (0, 1, 0, 0), (0, 0, 1, 0)),
+                    ((1, 0, 0, 1), (0, 1, 1, 0), (0, 0, 0, 0))):
+        for seed in SEEDS:
+            sim = Simulation(sc, VECTOR, seed, initial=initial)
+            sim.run(requests)
+            assert set(sim.acks) == {0, 3} and sim.acks[3] == (2, feasible)
+            assert sim.nway and not sim.audit.seat_switches and not sim.audit.seat_conflicts
+            assert sim.emitted == sim.wire.checked > 0
+            packets += sim.emitted
+    print(f'PASS competing (1,1,1,1) vs (1,1,1,0) partial+empty gateway starved=0/{2*len(SEEDS)} '
+          f'oversells=0 leaks=0 seat_switches=0 wire_audited={packets}/{packets}')
+
+
+def test_grant_budget():
+    sc = Case('two donors', 3, 2, 2, 80, 1)
+    for seed in SEEDS:
+        sim = Simulation(sc, VECTOR, seed, initial=((1, 1), (1, 1), (0, 0)))
+        sim.run([(20, 2, (1, 1), None)])
+        assert len(sim.audit.transfers) == 1 and sim.field.nodes[2].a == [1, 1]
+        # Drop every echo after booking. Only the local reservation expires.
+        f = sim.field
+        x = f.nodes[2]
+        f.reserve(2, 0, (1, 1))
+        assert x.reserved == [1, 1]
+        while f.steps[2] <= x.hold_until[0]:
+            f.wake(2, True)
+        assert x.reserved == [0, 0] and x.a == [1, 1]
+        sim.finish()
 
 
 def test_last_unit():
@@ -1272,7 +1406,8 @@ def main():
     if not __debug__:
         raise RuntimeError('Run without -O to enable all audits')
     print('Vector conservation field | deterministic seeds 1..10 | exact sums, min..max orders per seed')
-    print('Direct V2.2 scalar proposals first. Both endpoints must agree on the recipient of a blocked bundle.')
+    print('V2.2 scalar proposals first. Pairwise votes and ranked feasible claims use only local stock and gossip.')
+    print('Donor-ID prefixes split a leg at the reported cut. Stale cuts may disagree. Only local soft holds expire.')
     print('Matched attempt deltas, lower ID ties, two contrary cuts to switch. Local wake order only, no wire time.')
     print('CentralLock = ideal instantaneous pooled online admission at node 0, reachable clients only, RPC cost omitted.')
     print('Static and both fields share the same split, including alternating V1/V1b and V6 remainder.')
@@ -1293,6 +1428,11 @@ def main():
     print(f'PASS invalid wire rejected={n}/{n}')
     test_seats()
     print('PASS touching intervals reuse a seat, bad coloring/capacity rejected=4/4')
+    test_partial_healing()
+    print('PASS post-crash send (1,0) with balance [2,-1], full replay healed remaining debt')
+    test_competing_bundles()
+    test_grant_budget()
+    print(f'PASS two donors one grant, lost-echo local hold expiry={len(SEEDS)}/{len(SEEDS)}')
     test_last_unit()
     print('PASS scalar [1,0] cold donor=2/2, one transfer each')
     test_demand_priority()
@@ -1317,7 +1457,7 @@ def main():
                 results[method].append(row)
                 if sim.field.active:
                     assert row['cuts'] > 0
-                assert not row['pingpong'] and row['turns'] <= row['flips']
+                assert not row['pingpong'] and not row['nway_pingpong'] and row['turns'] <= row['flips']
                 if method == VECTOR:
                     if sc.trap or sc.micro:
                         # Scalar lanes may still reverse under jitter. Bundle

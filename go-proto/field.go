@@ -71,8 +71,15 @@ func (e *engine) packet(j int, tag string, ping bool) Packet {
 	}
 	b.lastProbe = e.step
 	if (b.probe == 0 || e.expired(b)) && e.Epoch+b.serial < maxProbeSerial {
-		if b.probe != 0 && !b.ranged {
-			b.backoff = min(2*b.backoff, maxBackoff)
+		if b.probe != 0 {
+			if !b.ranged {
+				b.backoff = min(2*b.backoff, maxBackoff)
+			} else {
+				// An already-ranged edge whose probe expired (e.g. sudden RTT jump)
+				// drops back to local-step exponential backoff so it can re-range.
+				b.ranged = false
+				b.backoff = unrangedBackoff
+			}
 		}
 		b.serial++
 		n := e.Epoch + b.serial
@@ -125,6 +132,7 @@ func (e *engine) closeProbe(b *edge) {
 		}
 		b.rttCI += beta * (flight - b.rttCI)
 		b.ranged = true
+		b.backoff = unrangedBackoff
 	}
 	b.probe = 0
 	if b.afterCredit {
@@ -274,7 +282,7 @@ func (e *engine) targets() []int {
 		if b.probe != 0 && b.echo == 0 && b.unacked < 0 && !e.expired(b) {
 			continue
 		}
-		if b.lastProbe < 0 || b.ranged && b.cycle == 0 && b.probe == 0 || float64(e.step-b.lastProbe) >= max(gap, b.w) {
+		if b.lastProbe < 0 || b.probe != 0 && e.expired(b) || b.ranged && b.cycle == 0 && b.probe == 0 || float64(e.step-b.lastProbe) >= max(gap, b.w) {
 			due = append(due, j)
 		}
 	}

@@ -131,6 +131,13 @@ def ranging(p):
 
 
 # ----------------------------------------------------------------------------- Dual-Monotone Ledger
+def valid_order(i, order_id, consumed):
+    return (type(i) is int and 0 <= i < len(consumed)
+            and type(order_id) is tuple and len(order_id) == 2
+            and type(order_id[0]) is int and order_id[0] == i
+            and type(order_id[1]) is int and 1 <= order_id[1] <= consumed[i])
+
+
 class DualMonotoneLedger(exp.LedgerBase):
     """
     Reversible conservation ledger using two strictly monotone WAL-persisted
@@ -155,7 +162,7 @@ class DualMonotoneLedger(exp.LedgerBase):
         # Durable WAL records written atomically with 'returned'. Applied
         # refund IDs make client retries idempotent; refunded order IDs keep a
         # fresh refund ID from refunding the same order twice.
-        self.wal_refund_ids = [set() for _ in range(self.N)]
+        self.wal_refund_ids = [{} for _ in range(self.N)]
         self.wal_refunded_orders = [set() for _ in range(self.N)]
 
     def avail(self, i):
@@ -174,14 +181,15 @@ class DualMonotoneLedger(exp.LedgerBase):
         can check against its own durable consumed counter. Returns True when
         the refund is applied or was already applied (idempotent ACK).
         """
+        if not valid_order(i, order_id, self.consumed):
+            return False
         if refund_id in self.wal_refund_ids[i]:
-            return True
-        seller, k = order_id
-        if seller != i or not 1 <= k <= self.consumed[i] or order_id in self.wal_refunded_orders[i]:
-            raise AssertionError('refund %r for order %r rejected at node %d' % (refund_id, order_id, i))
+            return self.wal_refund_ids[i][refund_id] == order_id
+        if order_id in self.wal_refunded_orders[i]:
+            return False
         value = self.returned[i] + 1
         self.wal[i]['returned'] = value  # write-ahead, monotone non-decreasing
-        self.wal_refund_ids[i].add(refund_id)
+        self.wal_refund_ids[i][refund_id] = order_id
         self.wal_refunded_orders[i].add(order_id)
         self.wal_returned_hist[i] = max(self.wal_returned_hist[i], value)
         self.returned[i] = value
@@ -286,6 +294,8 @@ class AdaptiveEdge:
     v_bar: float = 0.0
     cycle_bar: float = 0.0
     served: tuple = (-1, -1)
+    last_demand: int = -1
+    credit_cut: tuple = ()
     # Dimensionless causal cycle & reversal-interval state (zero wall-clock time):
     range_samples: int = 0
     echo_cycles: int = 0
@@ -515,6 +525,8 @@ class ConservationFieldV3(DualMonotoneLedger):
         key = (m['e'], m['q'])
         if advanced:
             edge.hold, edge.open_after_credit = True, False
+            edge.credit_cut = self.req_cnt[i], max(edge.dq, m['c'])
+            self.carry[i][j] = 0.0
         fresh = key > edge.key
         if fresh:
             if key[0] != edge.key[0]:
@@ -530,6 +542,8 @@ class ConservationFieldV3(DualMonotoneLedger):
                 edge.unacked_step = -1
             elif m['r'] > edge.rep_r or edge.unacked_step < 0:
                 edge.unacked_step = step
+            if m['c'] > edge.dq:
+                edge.last_demand = step
             edge.key, edge.rep_a, edge.rep_r, edge.dq = key, m['a'], m['r'], m['c']
             edge.last_seen = step
             if m['t'] == 'PL':
@@ -644,6 +658,8 @@ class ConservationFieldV3(DualMonotoneLedger):
 
     def control(self, i, delta_step, targets):
         self.last_control[i] = self.local_step[i]
+        # Only a continuing positive flow can inherit fractional credit.
+        carry, self.carry[i] = self.carry[i], [0.0] * self.N
         a = self.avail(i)
         if a <= 0:
             return True
@@ -651,6 +667,7 @@ class ConservationFieldV3(DualMonotoneLedger):
         peers = list(self.peers(i))
         if not peers:
             return True
+        smooth_edge = 1.0 - math.exp(-1.0 / M_EDGE_BASE)
         peers = [
             (
                 j,
@@ -659,7 +676,7 @@ class ConservationFieldV3(DualMonotoneLedger):
                 if e.rep_a > 0
                 else aj,
                 infl,
-                nu,
+                nu if nu >= smooth_edge else 0.0,
             )
             for j, e, aj, infl, nu in peers
         ]
@@ -668,7 +685,6 @@ class ConservationFieldV3(DualMonotoneLedger):
         if not cuts:
             return True
         m_node = self._structural_window(len(cuts) + 1)
-        smooth_edge = 1.0 - math.exp(-1.0 / M_EDGE_BASE)
         nu_i = self.pool[i]
         if nu_i < smooth_edge:
             nu_i = 0.0
@@ -681,16 +697,11 @@ class ConservationFieldV3(DualMonotoneLedger):
         total = local + sum(e.v_bar / e.cycle_bar for e in cuts)
         if not total:
             return True
-        # The uniform prior reserves an equal share at every node. With no
-        # resolvable local demand (nu_i == 0) that share would strand stock, so
-        # the prior follows the observed demand split instead.
-        # Prior and likelihood then coincide, so the share is d / total exactly
-        # (summing the two terms in floating point can exceed 1).
-        if nu_i == 0.0:
-            share = lambda d: d / total
-        else:
-            prior = (1.0 - alpha) / (len(cuts) + 1)
-            share = lambda d: prior + alpha * d / total
+        # Fade the uniform prior with measured arrivals instead of switching
+        # off all hysteresis when the local estimate falls below resolution.
+        prior_weight = (1.0 - alpha) * min(1.0, self.pool[i] / smooth_edge)
+        prior = prior_weight / (len(cuts) + 1)
+        share = lambda d: prior + (1.0 - prior_weight) * (d / total)
         wi = share(local)
         barrier = (
             (1.0 - alpha) * math.sqrt(wi * (1.0 - wi) * A)
@@ -712,6 +723,15 @@ class ConservationFieldV3(DualMonotoneLedger):
                 continue
             if not edge.cycle_bar or (edge.hold and edge.rep_a != 0 and edge.pulse < step - delta_step):
                 continue
+            # A stocked donor that just sent us inventory needs evidence of a
+            # reversed demand gradient before we push it back. Use the same
+            # two-sigma cut as observe_cut. Replenish below one unit or the
+            # same delivery + ACK / probe-gap cover as _low_water_threshold.
+            if edge.credit_cut and aj > max(1, nu_j * max(2, PROBE_GAP / edge.w_bar)):
+                ci, cj = edge.credit_cut
+                du, dv = self.req_cnt[i] - ci, edge.dq - cj
+                if dv <= du or (dv - du) ** 2 <= 4 * (du + dv):
+                    continue
             avg = (edge.u_bar + edge.v_bar) * 0.5
             u = (1.0 - alpha) * avg + alpha * edge.u_bar
             v = (1.0 - alpha) * avg + alpha * edge.v_bar
@@ -730,16 +750,21 @@ class ConservationFieldV3(DualMonotoneLedger):
             gamma = -math.expm1(-delta_step / ((2.0 - alpha) * w_eff))
             if a == 1:
                 if (
-                    aj == 0
+                    edge.rep_a == 0
                     and infl == 0
-                    and nu_i < POISSON_STOP_THRESH
+                    # A sparse ranging sample can outlive the local burst.
+                    # Matched cuts also measure local arrivals on this edge.
+                    and min(nu_i, edge.u_bar * edge.w_bar / edge.cycle_bar) < POISSON_STOP_THRESH
                     and edge.v_bar > 0
                     and edge.v_bar > 2 * edge.u_bar
-                    and edge.dq > 0
+                    and edge.last_demand >= 0
+                    and step - edge.last_demand <= max(self.N, PROBE_GAP, edge.limit())
                     and (edge.key[0], edge.dq) > edge.served
-                    and not any(b >= 1 and (nu, k) < (nu_i, i) for k, _, b, _, nu in peers)
+                    and not any(b >= 1 and not flight and other.last_echo >= other.last_demand >= 0
+                                and step - other.last_demand <= max(PROBE_GAP, other.w_bar)
+                                and (nu, k) < (nu_i, i) for k, other, b, flight, nu in peers)
                 ):
-                    candidates.append((nu_j, j, 1))
+                    candidates.append((edge.nu_peer(), j, 1))
             else:
                 wj = share(edge.v_bar / edge.cycle_bar)
                 deficit = A * wj - aj
@@ -754,7 +779,7 @@ class ConservationFieldV3(DualMonotoneLedger):
         for flow, j, room in sorted(candidates, reverse=True):
             if free <= 0:
                 break
-            owed = self.carry[i][j] + flow * scale
+            owed = (carry[j] if a > 1 else 0.0) + flow * scale
             whole = int(owed)
             amount = min(free, room, max(int(self.edges[i][j].rep_a <= 0 or a == 1), whole))
             # Keep only the fractional remainder; units blocked by free/room are
@@ -869,15 +894,26 @@ class ReversibleCentralLock(exp.CentralLock):
 
     def __init__(self, sim):
         super().__init__(sim)
-        self.refund_ids = set()
+        self.consumed = [0] * self.N
+        self.refund_ids = {}
+        self.refunded_orders = set()
+
+    def leader_decide(self, rid, node):
+        fresh = rid not in self.decided
+        ok = super().leader_decide(rid, node)
+        if fresh and ok:
+            self.consumed[node] += 1
+        return ok
 
     def refund(self, i, refund_id, order_id):
-        # Leader-side atomic refund; False means no quorum and the client retries.
-        if not self.quorum():
+        if not valid_order(i, order_id, self.consumed) or not self.quorum():
             return False
         if refund_id in self.refund_ids:
-            return True
-        self.refund_ids.add(refund_id)
+            return self.refund_ids[refund_id] == order_id
+        if order_id in self.refunded_orders:
+            return False
+        self.refund_ids[refund_id] = order_id
+        self.refunded_orders.add(order_id)
         self.stock += 1
         self.sim.note_refund(i, order_id)
         self.check()
