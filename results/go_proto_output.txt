@@ -1,25 +1,100 @@
 === RUN   TestMultiProcessUDPHotspotAndSigkill
 === RUN   TestMultiProcessUDPHotspotAndSigkill/A_hotspot
     cluster_test.go:353: hotspot 0 -> 3, 55 ACKs each vs initial 40 each
-    cluster_test.go:343: processes=5 ACK/WAL=200/200 transfers(units)=184 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=498/498 forwarded=504 dropped=27 duplicates=33 reordered=19 partitioned=0
+    cluster_test.go:343: processes=5 ACK/WAL=200/200 transfers(units)=130 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=405/405 forwarded=409 dropped=23 duplicates=27 reordered=14 partitioned=0
 === RUN   TestMultiProcessUDPHotspotAndSigkill/B_kill_importer
-    cluster_test.go:399: SIGKILL PID=72341 new_PID=72345 epoch=1->2 prekill_sales=48 in_flight_at_kill=9 reboot_balance=-13 recv=[0 0 0] -> [0 36 0]
-    cluster_test.go:343: processes=3 ACK/WAL=108/108 transfers(units)=46 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=75/75 forwarded=70 dropped=4 duplicates=4 reordered=12 partitioned=5
+    cluster_test.go:399: SIGKILL PID=20973 new_PID=20982 epoch=1->2 prekill_sales=48 in_flight_at_kill=9 reboot_balance=-12 recv=[0 0 0] -> [0 36 0]
+    cluster_test.go:343: processes=3 ACK/WAL=108/108 transfers(units)=45 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=71/71 forwarded=66 dropped=4 duplicates=5 reordered=12 partitioned=6
 === RUN   TestMultiProcessUDPHotspotAndSigkill/C_partition_skew
     cluster_test.go:430: 2.5x vs 0.4x, hotspot 0 -> 1, 25ms client gap, partition availability=32/32, before drain=116/116 (100.00%)
-    cluster_test.go:343: processes=2 ACK/WAL=160/160 transfers(units)=122 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=196/196 forwarded=185 dropped=1 duplicates=0 reordered=4 partitioned=10
+    cluster_test.go:343: processes=2 ACK/WAL=160/160 transfers(units)=114 available=0 oversell=0 lost_ACK=0 leak=0 in_flight=0 ZeroTimeWire=180/180 forwarded=168 dropped=1 duplicates=0 reordered=2 partitioned=11
 === NAME  TestMultiProcessUDPHotspotAndSigkill
-    cluster_test.go:438: ZeroTimeWire audited node-originated datagrams=769
---- PASS: TestMultiProcessUDPHotspotAndSigkill (7.52s)
-    --- PASS: TestMultiProcessUDPHotspotAndSigkill/A_hotspot (2.35s)
-    --- PASS: TestMultiProcessUDPHotspotAndSigkill/B_kill_importer (0.90s)
-    --- PASS: TestMultiProcessUDPHotspotAndSigkill/C_partition_skew (3.88s)
+    cluster_test.go:438: ZeroTimeWire audited node-originated datagrams=656
+--- PASS: TestMultiProcessUDPHotspotAndSigkill (6.88s)
+    --- PASS: TestMultiProcessUDPHotspotAndSigkill/A_hotspot (2.03s)
+    --- PASS: TestMultiProcessUDPHotspotAndSigkill/B_kill_importer (0.87s)
+    --- PASS: TestMultiProcessUDPHotspotAndSigkill/C_partition_skew (3.68s)
+=== RUN   TestCryptoValidChainFenceCloseout
+    crypto_contract_test.go:116: valid chain: 4 receipts (consume o101/o102/o103, release o101) seq=4 tip=072e50643406..
+    crypto_contract_test.go:118: fence quorum 3-of-5 operators, closeout quorum 3-of-5, 4 peer-signed send proofs
+    crypto_contract_test.go:120: closeout: Initial=30 +ToDead=10 -FromDead=4 -FinalConsumed=14 +FinalReturned=5 => Remaining=27 ExactSafeReissue=27
+    crypto_contract_test.go:122: offline audit PASS: 14 Ed25519 signatures verified, oversell=0, overlap=0
+--- PASS: TestCryptoValidChainFenceCloseout (0.04s)
+=== RUN   TestCryptoTamperRejected
+    crypto_contract_test.go:136:   REJECTED tampered Qty 3->30 on o102                       -> invalid Ed25519 signature: receipt 1 (seq 2 order 102)
+    crypto_contract_test.go:137:   REJECTED tampered OrderID o103->o999                      -> invalid Ed25519 signature: receipt 3 (seq 4 order 999)
+    crypto_contract_test.go:138:   REJECTED tampered Kind release->consume                   -> invalid Ed25519 signature: receipt 2 (seq 3 order 101)
+    crypto_contract_test.go:139:   REJECTED tampered KeyID                                   -> invalid Ed25519 signature: receipt 0 (seq 1 order 101)
+    crypto_contract_test.go:140:   REJECTED broken PrevHash (unsigned edit)                  -> invalid Ed25519 signature: receipt 3 (seq 4 order 103)
+    crypto_contract_test.go:144:   REJECTED broken PrevHash re-signed by node key            -> broken or replayed receipt hash chain: receipt 3 seq 4 does not link to seq 3
+    crypto_contract_test.go:149:   REJECTED dropped receipt (seq gap, hides release)         -> broken or replayed receipt hash chain: receipt 2 seq 4 does not link to seq 2
+    crypto_contract_test.go:150:   REJECTED replayed receipt                                 -> broken or replayed receipt hash chain: receipt 1 seq 1 does not link to seq 1
+    crypto_contract_test.go:151:   REJECTED re-signed double release of o101                 -> broken or replayed receipt hash chain: receipt 3 releases unknown, released or mismatched order 101
+    crypto_contract_test.go:160:   REJECTED tampered closeout FinalConsumed                  -> closeout: invalid Ed25519 signature: operator 2
+    crypto_contract_test.go:163:   REJECTED quorum-signed closeout contradicting chain       -> closeout proof inconsistent with signed evidence: FinalConsumed/FinalReturned/FinalSeq/ChainTip disagree with node-signed receipts
+    crypto_contract_test.go:168:   REJECTED tampered send proof inside closeout              -> closeout: invalid Ed25519 signature: operator 2
+--- PASS: TestCryptoTamperRejected (0.04s)
+=== RUN   TestCryptoForgeryAndQuorumRejected
+    crypto_contract_test.go:184:   REJECTED forged (bit-flipped) Ed25519 signature           -> invalid Ed25519 signature: receipt 1 (seq 2 order 102)
+    crypto_contract_test.go:187:   REJECTED missing signature                                -> invalid Ed25519 signature: receipt 0 (seq 1 order 101)
+    crypto_contract_test.go:191:   REJECTED node1 key signing as node2                       -> invalid Ed25519 signature: receipt 0 (seq 1 order 101)
+    crypto_contract_test.go:192:   REJECTED attacker keyring signing as node2                -> invalid Ed25519 signature: receipt 0 (seq 1 order 101)
+    crypto_contract_test.go:195:   REJECTED duplicate signer x3 faking 3-of-5                -> fence/closeout quorum not met by distinct valid signers: unknown or duplicate signer 0
+    crypto_contract_test.go:196:   REJECTED only 2-of-5 when policy M=3                      -> fence/closeout quorum not met by distinct valid signers: 2 of required 3
+    crypto_contract_test.go:199:   REJECTED unknown signer index 9                           -> fence/closeout quorum not met by distinct valid signers: unknown or duplicate signer 9
+    crypto_contract_test.go:202:   REJECTED attacker key claiming operator 2                 -> invalid Ed25519 signature: operator 2
+    crypto_contract_test.go:205:   REJECTED fence WitnessSeq moved after signing             -> invalid Ed25519 signature: operator 0
+    crypto_contract_test.go:206:   REJECTED auditor policy M > operators                     -> fence/closeout quorum not met by distinct valid signers
+    crypto_contract_test.go:214:   REJECTED send proof signed by wrong peer                  -> invalid Ed25519 signature: send proof 2
+    crypto_contract_test.go:219:   REJECTED dead node attesting its own edge                 -> invalid Ed25519 signature: send proof 2
+    crypto_contract_test.go:222:   REJECTED survivor omits FromDead proof                    -> closeout proof inconsistent with signed evidence: need ToDead and FromDead proofs from all 2 survivors
+    crypto_contract_test.go:225:   REJECTED closeout bound to another fence                  -> closeout proof inconsistent with signed evidence: closeout not bound to fence
+    crypto_contract_test.go:231:   REJECTED closeout duplicate signer faking quorum          -> closeout: fence/closeout quorum not met by distinct valid signers: unknown or duplicate signer 2
+--- PASS: TestCryptoForgeryAndQuorumRejected (0.05s)
+=== RUN   TestCryptoZombieResurrectionCompensation
+    crypto_contract_test.go:287: non-final closeout: Remaining=27 ExactSafeReissue=0 ExposureBound=12
+    crypto_contract_test.go:288: contingent chain (node0): o301 5, o302 4, release o302, o303 6 => used U=11 <= E=12
+    crypto_contract_test.go:289: zombie dark window seq 5..10: consumed=30 returned=7 net Z=23
+    crypto_contract_test.go:290: overlap = U + Z - Remaining = 11 + 23 - 27 = 7 <= ExposureBound 12
+    crypto_contract_test.go:291: compensation contract (exact zombie order IDs): [{205 5} {204 2}] ; post-audit safe reissue=0 ; oversell after compensation=0
+    crypto_contract_test.go:292: 24 Ed25519 signatures verified
+    crypto_contract_test.go:304:   REJECTED injected zombie receipt, attacker key            -> dark window: invalid Ed25519 signature: receipt 6 (seq 11 order 206)
+    crypto_contract_test.go:305:   REJECTED injected zombie receipt, survivor node1 key      -> dark window: invalid Ed25519 signature: receipt 6 (seq 11 order 206)
+    crypto_contract_test.go:308:   REJECTED tampered dark Qty to dodge compensation          -> dark window: invalid Ed25519 signature: receipt 4 (seq 9 order 204)
+    crypto_contract_test.go:309:   REJECTED pre-checkpoint receipt replayed as dark          -> dark window: broken or replayed receipt hash chain: receipt 0 seq 4 does not link to seq 4
+    crypto_contract_test.go:310:   REJECTED dark window with o203 hidden (chain gap)         -> dark window: broken or replayed receipt hash chain: receipt 3 seq 9 does not link to seq 7
+    crypto_contract_test.go:313:   REJECTED cross-node genuine receipt as dark               -> dark window: broken or replayed receipt hash chain: receipt 6 identity (node 1 epoch 1) != (2, 1)
+    crypto_contract_test.go:314:   REJECTED genuine dark receipts after Final closeout       -> closeout proof inconsistent with signed evidence: node-signed receipts after a Final closeout
+    crypto_contract_test.go:317:   REJECTED contingent use 13 > ExposureBound 12             -> closeout proof inconsistent with signed evidence: contingent use 13 > exposure 12
+    crypto_contract_test.go:320:   REJECTED contingent chain rooted at another fence         -> contingent chain: broken or replayed receipt hash chain: receipt 0 seq 1 does not link to seq 0
+    crypto_contract_test.go:328:   REJECTED genuine zombie net 28 > Remaining 27             -> zombie receipts exceed proven capacity: zombie net 28 > remaining 27
+--- PASS: TestCryptoZombieResurrectionCompensation (0.14s)
+=== RUN   TestMultiKeyZeroTimeWire
+    multikey_test.go:347: header=25B delta=24B max_deltas/frame=48 max_frame=1177B <= 1200B, fields all integer, canonical re-encode enforced
+--- PASS: TestMultiKeyZeroTimeWire (0.00s)
+=== RUN   TestMultiKey1000SKUSharedFabric
+    multikey_test.go:431: perKey=false local_fills=2000 remote_fills=4000 units_moved=4000 orders=6000/6000 oversell=0 leak=0 in_flight=0 WAL_replay=exact
+    multikey_test.go:431: perKey=true local_fills=2000 remote_fills=4000 units_moved=4000 orders=6000/6000 oversell=0 leak=0 in_flight=0 WAL_replay=exact
+    multikey_test.go:440: 3 nodes, 1000 SKUs x 6 units, 6000 single-unit orders, loopback UDP via fault proxy: 4% drop, 2% dup, 1ms/4ms asymmetric latency + 0-3ms jitter, F_FULLFSYNC group-commit WAL
+    multikey_test.go:441: fabric                   datagrams  payload KiB  +IPv4/UDP KiB  keepalives  deltas  deltas/frame  max B  drain ms  WAL flushes  ZeroTimeOK/captured  dropped  dup  send_err
+    multikey_test.go:443: Shared fabric (1 plane)        277        302.2          309.7           0   12604         45.50   1177        78           30        277/277            14    6         0
+    multikey_test.go:443: Per-key planes (1000)        43466       2079.9         3268.4        2455   43466          1.00     49       509          120      43156/43156        1676  837         0
+    multikey_test.go:445: control-plane reduction: datagrams 156.9x, payload bytes 6.9x, on-wire bytes incl. 28B IPv4+UDP 10.6x; excluding keepalives: datagrams 148.1x
+--- PASS: TestMultiKey1000SKUSharedFabric (0.69s)
+=== RUN   TestCoupledVectorGroupsDualMonotone
+    multikey_test.go:524: Independent per-key legs: complete_bundles=12/28 partial_bundles=16 stranded_units_in_partial_holds=32 backlog_legs=16+16 ZeroTimeOK=30/30 dropped=2 oversell=0
+    multikey_test.go:545: Coupled phase A: node0 [20,0,20,0] + node1 [0,20,0,20] -> node0 filled 20/20 full 4-leg bundles in 20 ms, node1 backlog 8 (stock exhausted), stranded=0
+    multikey_test.go:556: Coupled phase B: node0 ReleaseGroup x8 (Returned 0->8 per key) -> node1 filled 8/8 bundles in 8 ms
+    multikey_test.go:569: Coupled phase C: node1 ReleaseGroup x3 + node0 3 new bundles -> filled in 16 ms
+    multikey_test.go:596: Coupled vector groups: complete_bundles live=20 (node0 15 + node1 5) == stock 20 per key, consumed=[23,8] returned=[8,3] per key, units_moved=84, net_consumed=[20 20 20 20], avail=0, in_flight=0, oversell=0, leak=0, ZeroTimeOK=22/22 dropped=1 dup=1, WAL replay + restart exact
+    multikey_test.go:601: verdict: independent per-key strands 32 units in 16 partial bundles (12 complete); coupled vector coalescence completes 20/20 (max possible) with 0 stranded
+--- PASS: TestCoupledVectorGroupsDualMonotone (0.44s)
 === RUN   TestWALGroupCommitAndConcurrency
     wal_test.go:55: go1.26.3 darwin/arm64 | 64 goroutines, 4096 real file.Sync-backed sales per mode, excluding startup epoch
     wal_test.go:56: mode             ops/s   fsync   ops/sync    p50 ms    p95 ms    p99 ms     recovered    oversell
-    wal_test.go:119: PerOpSync         420.6   4096       1.00   154.071   194.076   200.031    4096/4096      0
-    wal_test.go:119: GroupCommit     16527.4     98      41.80     3.063     6.004     6.077    4096/4096      0
---- PASS: TestWALGroupCommitAndConcurrency (10.07s)
+    wal_test.go:119: PerOpSync         505.5   4096       1.00   124.912   179.040   193.923    4096/4096      0
+    wal_test.go:119: GroupCommit     14008.8    108      37.93     4.373     6.932     7.501    4096/4096      0
+--- PASS: TestWALGroupCommitAndConcurrency (8.50s)
 === RUN   TestTornTailAndCRC
 --- PASS: TestTornTailAndCRC (0.01s)
 === RUN   TestWireAndCausalCuts
@@ -27,7 +102,20 @@
 === RUN   TestWireAndCausalCuts/0
 --- PASS: TestWireAndCausalCuts (0.01s)
     --- PASS: TestWireAndCausalCuts/-1 (0.00s)
-    --- PASS: TestWireAndCausalCuts/0 (0.00s)
+    --- PASS: TestWireAndCausalCuts/0 (0.01s)
+=== RUN   TestWALGroupCommitFullFsync
+    wal_test.go:270: go1.26.3 darwin/arm64 | 64 goroutines, 2048 sales per mode, real APFS file in .field-test-3912375859
+    wal_test.go:281: primitive              p50 ms   p99 ms  mean ms   (200 x append 76 B + flush)
+    wal_test.go:294: fsync(2)                0.022    0.038    0.024
+    wal_test.go:294: os.File.Sync            2.867    3.558    2.335
+    wal_test.go:294: fcntl(F_FULLFSYNC)      2.288    3.044    2.161
+    wal_test.go:306: mode                    ops/s   flushes  ops/flush    p50 ms    p99 ms   recovered  oversell
+    wal_test.go:311: PerOp fsync(2)         38599.7      2048       1.00     1.632     1.994   2048/2048        0
+    wal_test.go:311: PerOp F_FULLFSYNC        526.2      2048       1.00   106.051   190.032   2048/2048        0
+    wal_test.go:311: Group F_FULLFSYNC      13499.9        54      37.93     4.399     6.986   2048/2048        0
+    wal_test.go:314: Group F_FULLFSYNC vs PerOp F_FULLFSYNC: 25.7x ops/s, physical flushes 2048 -> 54 (37.9x fewer), p99 190.032 -> 6.986 ms
+    wal_test.go:315: PerOp fsync(2) vs PerOp F_FULLFSYNC: 73.4x ops/s (fsync(2) does not flush the drive cache on macOS)
+--- PASS: TestWALGroupCommitFullFsync (5.08s)
 === RUN   TestPermanentDiskBurnContracts
 === RUN   TestPermanentDiskBurnContracts/A_fenced_final_false
     writeoff_test.go:125: SIGKILL + WAL removed, upper=22 checkpoint=4 proven=0 unknown=18 written_off=18 reissued=0 survivor_sales=38 mass=60/60 oversell=0 rejected_zombie=true
@@ -35,10 +123,10 @@
     writeoff_test.go:125: SIGKILL + WAL removed, upper=22 checkpoint=7 proven=15 unknown=0 written_off=5 reissued=10 survivor_sales=48 mass=60/60 oversell=0 rejected_zombie=true
 === RUN   TestPermanentDiskBurnContracts/B_snapshot_zombie
     writeoff_test.go:205: upper=17 contingent=8 used=7 zombie_sales=15 overlap=5 <= exposure=8 CompensationContract(order,units)=[{202 2} {203 3}] net_mass=60/60 silent_corruption=0
---- PASS: TestPermanentDiskBurnContracts (0.74s)
-    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_false (0.33s)
-    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_true (0.06s)
+--- PASS: TestPermanentDiskBurnContracts (0.80s)
+    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_false (0.38s)
+    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_true (0.07s)
     --- PASS: TestPermanentDiskBurnContracts/B_snapshot_zombie (0.05s)
 PASS
-ok  	conservation-field/go-proto	19.812s
+ok  	conservation-field/go-proto	23.994s
 ?   	conservation-field/go-proto/cmd/node	[no test files]

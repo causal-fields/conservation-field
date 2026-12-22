@@ -1,0 +1,113 @@
+# Conservation Field V3 (Adaptive Causal Horizon + Dual-Monotone Reversible Lifecycle)
+Frozen experiment.py SHA-256 (pre-run):  d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11
+Frozen blind_eval.py SHA-256 (pre-run):  11c18f7f5efc522be43de90c5b4b77c41f8fd9e88ccc0e257e48f999e8ed7e43
+Master PRNG seed: 20261221  |  Part A seeds: exp=(1, 2, 3) (S7=(1, 2, 3)), ood=(101, 102, 103)  |  Part B worlds: 30
+
+## 1. Eliminated Empirical Constants vs Retained Mathematical / Structural Constants
+| V2.2 Constant | V3 Status | V3 Mathematical / Structural Replacement | Derivation / Basis |
+|---|---|---|---|
+| H_M (V2.1=64, V2.2=96) | ELIMINATED | Bayesian Gamma-Exponential right-censored causal survival horizon H_eff (in RTT flights) | H_0 = e^2 * (1 + ln(N_vis)); online posterior H_e = (H_0 + sum(rev_flights) + active_flights_since_rev) / (1 + rev_count) |
+| MEMORY (6) & SMOOTH | ELIMINATED | Reversal-adaptive per-edge EMA window M_edge (ceiling 2*e ~= 5.44) | Base window 2*e cycles (~10x variance reduction); capped at rev_cycles / e; resets to 1 on 2-sigma chi-squared gradient reversal and relaxes via M_edge = min(M_cap, cycles_since_rev + 1) |
+| 0.45 (last-unit guard) | ELIMINATED | Exact Poisson stopping threshold -ln(1 - 1/e) ~= 0.4587 | Requires P(>=1 local arrival in 1 RTT) = 1 - exp(-nu_i) < 1/e before coalescing last unit |
+| FRICTION (0.25) | ELIMINATED | Gibbs / logistic unit barrier 1 / (1 + e) ~= 0.2689 | Pure mathematical sigmoid(-1) hysteresis coefficient (no empirical fitting) |
+| FRICTION_HORIZON (8) | ELIMINATED | Node structural causal window M_node = e * (1 + ln(N_vis)) | Dimensionless gossip mixing scale in cycles instead of hardcoded 8 flights |
+| 2.2 (in-flight cap factor) | ELIMINATED | Exact 2-flight Poisson bound: ceil(2*nu_j + sqrt(2*nu_j) + 1) | Mean + 1-sigma over delivery flight + ack flight (mu + sqrt(mu) + 1) |
+| 5 * (w_bar + 3*w_std) | ELIMINATED (5 -> 2e) | 2*e * (w_bar + 3*w_std) ~= 5.44 * 3-sigma bound | Replaces integer 5 with 2*e; retains textbook 3-sigma Chebyshev/Gaussian spread |
+| V2_WAKE (0.02s local) | RETAINED (structural) | Local proper-time wakeup scheduler tick | Pure local scheduling cadence; never placed on wire or compared across nodes |
+| FANOUT (2) | RETAINED (structural) | Minimal 2-edge gossip degree | 1 stalest peer (liveness/anti-entropy) + 1 steepest gradient peer (convergence) |
+| PROBE_GAP (8), RANGE_EVERY (8) | RETAINED (structural) | Local probe pacing & ranging sparsification ratio | Pure local step cadence & power-of-2 sparsification duty cycle (1/8 ranging) |
+
+## 2. Strict Protocol & Negative-Control Audits
+PASS Zero-Time Wire negative cases: 7/7 invalid payloads rejected
+PASS Causal Trace Replay Invariance (with refunds): events=2869 transfers=134 refunded=110 clock_configs=3 (1.0x vs 2.5x/0.4x vs 0.25x/4.0x) -> bit-for-bit identical ledgers & wire packets
+PASS NaiveMutableRefund Negative Control vs Dual-Monotone V3 (10 crash+refund trials):
+  NaiveMutableRefund (consumed -= 1): CAUGHT=10/10 (100%)  oversell_trials=10/10  mean_oversell=87.4  mean_audit_violations=1427.7
+  ConservationFieldV3 (Dual-Monotone): PASS=10/10 (100%)  oversell=0  leaks=0  audit_violations=0  mean_refunded=92.8  wire_audited=13607 (100%)
+
+## 3. Part A — Transparent Regression: V1 vs Frozen V2.2 vs V3-Adaptive (S1–S10 & H1–H6b)
+| Scenario | Seeds | V1 / V2.2 / V3 Success | V1 / V2.2 / V3 False Reject | V2.2 -> V3 Last-5% FR | V2.2 -> V3 Unsold | V2.2 -> V3 Active KiB | V2.2 -> V3 Ping-Pong | V3 vs V2.2 (FR) |
+|---|---|---|---|---|---|---|---|---|
+| S1 | 3 | 95.84% / 95.84% / 95.84% | 0.43% / 0.51% / 0.46% | 9.49% -> 8.68% | 0.0 -> 0.0 | 636.2 -> 576.8 | 12.7 -> 18.0 | WIN (-0.05pp) |
+| S2 | 3 | 95.32% / 100.00% / 100.00% | 4.68% / 0.00% / 0.00% | n/a -> n/a | 1001.0 -> 1001.0 | 75.9 -> 72.4 | 1.7 -> 10.0 | TIE (-0.00pp) |
+| S2b | 3 | 99.05% / 99.05% / 99.05% | 0.10% / 0.06% / 0.04% | 1.14% -> 0.81% | 39.7 -> 39.7 | 72.6 -> 66.5 | 0.3 -> 1.0 | TIE (-0.02pp) |
+| S3 | 3 | 89.29% / 89.29% / 89.29% | 0.49% / 0.65% / 1.00% | 8.32% -> 13.78% | 0.0 -> 0.0 | 327.4 -> 339.8 | 9.3 -> 12.3 | LOSS (+0.35pp) |
+| S4 | 3 | 83.33% / 83.33% / 83.33% | 0.21% / 0.10% / 0.10% | 2.34% -> 2.27% | 0.0 -> 0.0 | 572.6 -> 521.2 | 23.3 -> 44.3 | TIE (-0.00pp) |
+| S5 | 3 | 100.00% / 100.00% / 100.00% | 0.00% / 0.00% / 0.00% | n/a -> n/a | 847.3 -> 847.3 | 534.8 -> 447.9 | 0.0 -> 0.7 | TIE (-0.00pp) |
+| S5b | 3 | 100.00% / 100.00% / 100.00% | 0.00% / 0.00% / 0.00% | 0.00% -> 0.00% | 147.3 -> 147.3 | 538.6 -> 444.7 | 3.7 -> 5.3 | TIE (-0.00pp) |
+| S6_strand | 3 | 66.40% / 66.67% / 66.67% | 33.60% / 0.11% / 0.11% | 3.19% -> 3.12% | 0.0 -> 0.0 | 294.3 -> 278.0 | 3.3 -> 1.0 | TIE (-0.00pp) |
+| S7_N20 | 3 | 93.10% / 93.14% / 92.35% | 6.69% / 4.03% / 4.68% | 43.73% -> 24.54% | 0.0 -> 23.0 | 1821.2 -> 1767.7 | 37.0 -> 22.7 | LOSS (+0.65pp) |
+| S8_crash_importer | 3 | 89.29% / 89.29% / 89.29% | 3.33% / 4.03% / 3.98% | 16.33% -> 15.08% | 0.0 -> 0.0 | 411.4 -> 389.9 | 7.0 -> 84.0 | TIE (-0.05pp) |
+| S9_clock | 3 | 72.46% / 99.05% / 99.05% | 27.54% / 0.05% / 0.07% | 0.99% -> 1.30% | 39.7 -> 39.7 | 21.9 -> 20.6 | 3.0 -> 0.3 | TIE (+0.02pp) |
+| S10_half_duplex | 3 | 99.05% / 99.05% / 99.05% | 0.01% / 0.07% / 0.09% | 1.29% -> 1.78% | 39.7 -> 39.7 | 68.9 -> 63.3 | 0.0 -> 0.3 | TIE (+0.02pp) |
+| H1_multi_hop | 3 | 92.00% / 92.00% / 92.00% | 3.28% / 4.92% / 3.21% | 40.23% -> 27.33% | 0.0 -> 0.0 | 646.2 -> 626.1 | 92.3 -> 135.0 | WIN (-1.71pp) |
+| H2_chaos_storm | 3 | 85.47% / 85.47% / 85.47% | 9.79% / 4.59% / 4.60% | 18.50% -> 16.53% | 0.0 -> 0.0 | 936.3 -> 909.3 | 28.3 -> 12.0 | TIE (+0.02pp) |
+| H3_hetero_10x_clock | 3 | 87.91% / 99.45% / 99.45% | 12.09% / 0.22% / 0.15% | 4.16% -> 2.84% | 4.7 -> 4.7 | 101.4 -> 73.6 | 2.3 -> 2.7 | WIN (-0.07pp) |
+| H4_staggered_islands | 3 | 85.71% / 85.71% / 85.71% | 1.75% / 0.33% / 0.49% | 4.49% -> 6.60% | 0.0 -> 0.0 | 557.6 -> 521.4 | 41.0 -> 27.0 | LOSS (+0.16pp) |
+| H5_micro_quantization | 3 | 30.28% / 33.33% / 33.33% | 69.72% / 4.44% / 7.22% | 26.67% -> 71.96% | 0.0 -> 0.0 | 666.4 -> 653.4 | 43.0 -> 19.0 | LOSS (+2.78pp) |
+| H6a_clock_rate_flip | 3 | 88.69% / 100.00% / 100.00% | 11.31% / 0.00% / 0.00% | 0.00% -> 0.00% | 83.7 -> 83.7 | 23.1 -> 19.4 | 1.0 -> 1.3 | TIE (-0.00pp) |
+| H6b_silent_last_drop | 3 | 92.71% / 100.00% / 100.00% | 7.29% / 0.00% / 0.00% | n/a -> n/a | 182.7 -> 182.7 | 90.2 -> 95.5 | 0.0 -> 0.0 | TIE (-0.00pp) |
+
+Part A Summary (19 frozen scenarios, V3-Adaptive vs frozen V2.2):
+  FR (+/-0.05pp band):   3 W / 12 T / 4 L   (exact: 6 W / 6 T / 7 L)
+  Unsold (+/-0.05 u):    0 W / 18 T / 1 L
+  Active KiB (+/-1 KiB): 17 W / 0 T / 2 L
+  Ping-Pong (+/-0.5):    6 W / 4 T / 9 L
+  Runs: 171  |  Zero-Time Wire audited: V2.2=282245, V3=264111 (100%)
+
+## 4. Part B — 30 Brand-New Randomized Adversarial Chaos Worlds (with 15%–40% Refund Waves)
+Note: Frozen V1 and V2.2 are mounted on DualMonotoneLedger adapters (control laws 100% unmodified) solely to enable fair benchmarking under continuous refund/release waves.
+
+| World | N | Q | RTT(ms) | Clocks | MaxLoss | Regime / Fault | Ref(V3) | CL / V1 / V2.2 / V3 FR | V2.2 -> V3 Unsold | V2.2 -> V3 Wire KiB | V2.2 -> V3 PP | V3 vs V2.2 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| W01 | 2 | 517 | 28..46 | 2.04x..2.51x | 16% | silent/part | 202 | 26.64% / 17.19% / 23.41% / 17.19% | 55 -> 1 | 31.3 -> 29.0 | 0 -> 0 | WIN |
+| W02 | 14 | 47 | 7..70 | 0.35x..3.10x | 13% | teleport/blackhole | 16 | 0.00% / 20.29% / 11.59% / 10.14% | 2 -> 1 | 2123.2 -> 2103.5 | 41 -> 45 | WIN |
+| W03 | 11 | 107 | 6..103 | 0.27x..3.42x | 16% | silent/part | 33 | 12.33% / 9.59% / 6.85% / 6.85% | 4 -> 4 | 1388.6 -> 1394.1 | 69 -> 103 | TIE |
+| W04 | 7 | 947 | 28..135 | 0.36x..1.81x | 7% | burst/blackhole | 181 | 1.16% / 3.40% / 5.39% / 3.40% | 0 -> 0 | 607.5 -> 591.7 | 52 -> 34 | WIN |
+| W05 | 2 | 1517 | 17..36 | 0.35x..0.53x | 7% | silent/blackhole | 467 | 18.53% / 20.96% / 20.96% / 20.96% | 1 -> 1 | 74.1 -> 79.5 | 0 -> 0 | TIE |
+| W06 | 3 | 645 | 26..124 | 0.34x..0.76x | 18% | zipf/spike+part | 112 | 20.19% / 3.39% / 2.66% / 5.32% | 0 -> 0 | 88.5 -> 81.8 | 6 -> 8 | LOSS |
+| W07 | 12 | 77 | 17..81 | 0.28x..3.86x | 18% | burst/part | 29 | 15.93% / 15.93% / 11.50% / 7.96% | 1 -> 2 | 1575.8 -> 1556.0 | 75 -> 51 | WIN |
+| W08 | 12 | 137 | 17..126 | 0.25x..3.62x | 9% | teleport/blackhole | 51 | 0.87% / 19.91% / 4.76% / 4.33% | 0 -> 0 | 1217.5 -> 1149.6 | 49 -> 3 | WIN |
+| W09 | 3 | 17 | 18..97 | 2.18x..3.35x | 25% | silent/blackhole | 6 | 0.00% / 47.50% / 10.00% / 5.00% | 0 -> 0 | 53.8 -> 43.4 | 25 -> 7 | WIN |
+| W10 | 5 | 35 | 16..96 | 0.31x..2.81x | 24% | zipf/spike+part | 13 | 27.59% / 20.69% / 1.72% / 1.72% | 0 -> 0 | 181.5 -> 175.2 | 0 -> 5 | TIE |
+| W11 | 11 | 68 | 13..102 | 0.33x..3.12x | 14% | zipf/part | 25 | 12.39% / 21.24% / 7.96% / 3.54% | 0 -> 0 | 1402.7 -> 1363.7 | 47 -> 21 | WIN |
+| W12 | 6 | 37 | 14..83 | 0.39x..0.82x | 11% | burst/blackhole | 15 | 0.00% / 21.54% / 3.08% / 10.77% | 0 -> 0 | 521.8 -> 513.7 | 25 -> 22 | LOSS |
+| W13 | 2 | 1528 | 26..68 | 0.28x..0.81x | 13% | silent/blackhole | 487 | 26.20% / 16.20% / 13.39% / 13.90% | 0 -> 0 | 57.8 -> 52.0 | 0 -> 0 | LOSS |
+| W14 | 12 | 76 | 24..44 | 0.26x..3.74x | 23% | silent/spike+part | 17 | 17.24% / 25.00% / 10.34% / 20.69% | 0 -> 1 | 1672.1 -> 1426.3 | 72 -> 28 | LOSS |
+| W15 | 5 | 668 | 20..97 | 0.55x..3.04x | 22% | zipf/spike+part | 180 | 23.58% / 8.95% / 10.16% / 5.59% | 0 -> 0 | 262.0 -> 226.7 | 13 -> 26 | WIN |
+| W16 | 14 | 45 | 26..152 | 0.37x..3.75x | 23% | zipf/spike+part | 18 | 13.43% / 19.40% / 8.96% / 8.96% | 2 -> 2 | 1354.7 -> 1276.2 | 110 -> 23 | TIE |
+| W17 | 7 | 932 | 32..114 | 0.35x..3.08x | 10% | silent/blackhole | 307 | 2.48% / 9.85% / 4.53% / 2.55% | 0 -> 0 | 656.5 -> 600.3 | 1 -> 15 | WIN |
+| W18 | 2 | 132 | 6..36 | 0.27x..1.78x | 5% | silent/part | 40 | 17.62% / 11.40% / 1.04% / 1.04% | 0 -> 0 | 20.1 -> 19.8 | 0 -> 0 | TIE |
+| W19 | 12 | 1185 | 4..35 | 0.26x..3.50x | 4% | burst/blackhole | 422 | 0.27% / 4.57% / 4.66% / 4.16% | 0 -> 0 | 2197.0 -> 2123.7 | 640 -> 502 | WIN |
+| W20 | 12 | 89 | 9..56 | 0.25x..2.75x | 7% | burst/blackhole | 19 | 0.75% / 21.64% / 8.96% / 7.46% | 0 -> 0 | 1892.7 -> 1837.5 | 46 -> 19 | WIN |
+| W21 | 6 | 94 | 5..23 | 0.30x..3.73x | 9% | zipf/part | 28 | 19.08% / 30.06% / 7.51% / 6.94% | 0 -> 0 | 432.5 -> 413.1 | 43 -> 36 | WIN |
+| W22 | 14 | 1532 | 15..72 | 0.26x..3.92x | 6% | silent/blackhole | 530 | 0.31% / 20.96% / 2.15% / 0.73% | 0 -> 0 | 2207.6 -> 2163.0 | 20 -> 17 | WIN |
+| W23 | 3 | 32 | 17..54 | 0.52x..1.09x | 21% | burst/spike+part | 11 | 4.35% / 2.17% / 8.70% / 8.70% | 1 -> 1 | 75.2 -> 79.2 | 7 -> 11 | TIE |
+| W24 | 13 | 1104 | 9..55 | 0.25x..2.54x | 8% | zipf/part | 362 | 22.48% / 8.84% / 5.01% / 4.80% | 0 -> 0 | 2289.7 -> 2216.6 | 447 -> 496 | WIN |
+| W25 | 9 | 16 | 27..134 | 0.27x..3.80x | 11% | zipf/blackhole | 4 | 0.00% / 55.00% / 37.50% / 37.50% | 0 -> 0 | 752.3 -> 732.1 | 24 -> 16 | TIE |
+| W26 | 6 | 914 | 15..81 | 0.30x..1.58x | 2% | burst/spike+part | 214 | 22.91% / 6.51% / 1.45% / 1.29% | 0 -> 0 | 462.3 -> 454.5 | 19 -> 35 | WIN |
+| W27 | 8 | 282 | 22..68 | 0.27x..3.46x | 21% | burst/blackhole | 97 | 4.51% / 8.15% / 3.00% / 2.58% | 0 -> 0 | 669.5 -> 630.4 | 23 -> 15 | WIN |
+| W28 | 4 | 18 | 14..112 | 0.51x..3.00x | 6% | burst/part | 4 | 15.00% / 10.00% / 15.00% / 15.00% | 0 -> 0 | 109.3 -> 104.7 | 5 -> 7 | TIE |
+| W29 | 14 | 2773 | 19..152 | 0.31x..3.71x | 12% | burst/spike+part | 843 | 26.46% / 1.08% / 0.50% / 0.54% | 1029 -> 1030 | 1504.9 -> 1432.9 | 21 -> 31 | TIE |
+| W30 | 10 | 1196 | 9..120 | 0.53x..3.71x | 11% | burst/blackhole | 315 | 0.28% / 16.53% / 0.55% / 1.16% | 0 -> 0 | 1273.5 -> 1182.0 | 85 -> 23 | LOSS |
+
+### Part B Aggregate Summary Across All 30 Randomized Adversarial Chaos Worlds
+| Mechanism | FR mean / med / worst | Unsold mean / med / worst | Wire KiB mean / med / worst | Active KiB mean | Ping-Pong mean / med / worst | Turnover (Gross/Q) mean | Reversals mean |
+|---|---|---|---|---|---|---|---|
+| CentralLock | 11.75% / 12.91% / 27.59% | 56.8 / 0.0 / 1263 | 250.7 / 251.2 / 596.4 | 198.7 | 0.0 / 0.0 / 0 | 1.21x | 0.0 |
+| ConservationFieldV1 | 16.60% / 16.37% / 55.00% | 37.7 / 1.5 / 1044 | 3233.0 / 2339.4 / 7614.9 | 2180.7 | 223.4 / 58.5 / 1546 | 1.26x | 0.0 |
+| ConservationFieldV2 | 8.44% / 7.18% / 37.50% | 36.5 / 0.0 / 1029 | 905.2 / 663.0 / 2289.7 | 641.3 | 65.5 / 24.5 / 640 | 1.29x | 0.0 |
+| ConservationFieldV3 | 8.03% / 5.46% / 37.50% | 34.8 / 0.0 / 1030 | 868.4 / 615.3 / 2216.6 | 609.4 | 53.3 / 20.0 / 502 | 1.29x | 4.6 |
+
+Part B V3-Adaptive vs Frozen V2.2 Head-to-Head (30 Chaos Worlds):
+  False Reject (+/-0.05pp): 16 W / 9 T / 5 L   (exact: 16 W / 8 T / 6 L)
+  Unsold units (exact):     2 W / 25 T / 3 L
+  Wire KiB (+/-1 KiB):      26 W / 1 T / 3 L
+  Ping-Pong (exact):        15 W / 4 T / 11 L
+
+## 5. Hard Auditor & Frozen-Baseline Integrity Verification
+experiment.py SHA-256 unchanged: True (d2fa07bb7ee71a78bb3e95f11363c6a0604c5c3664f5c454bf980c33dd3fec11)
+blind_eval.py SHA-256 unchanged: True (11c18f7f5efc522be43de90c5b4b77c41f8fd9e88ccc0e257e48f999e8ed7e43)
+Total verified runs: Part A=171 + Part B=120 + Neg/Pos Control=20 = 311
+Zero-Time Wire packets audited at emission: V2.2=520208, V3-Adaptive=504940 (100% pure integer / zero-time)
+Total elapsed runtime: 57.31s
+ALL HARD INVARIANTS PASSED: 0 oversells, 0 leaks, 0 audit violations, 0 residual in-flight, 0 ledger drift, 0 pending requests, 100% Zero-Time Wire compliance, Causal Replay Invariance PASS, NaiveMutableRefund Negative Control 10/10 CAUGHT.

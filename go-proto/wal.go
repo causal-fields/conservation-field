@@ -17,6 +17,35 @@ const (
 	ModeGroupCommit
 )
 
+// BarrierMode selects the durability primitive behind every WAL flush. SyncMode
+// already names the batching policy (per-op vs group commit), so the flush
+// primitive is a separate, orthogonal knob.
+//
+// On darwin os.File.Sync is implemented with fcntl(F_FULLFSYNC), so the zero
+// value keeps the exact behaviour of earlier builds. SyncFsync issues a raw
+// fsync(2), which on macOS only hands data to the drive and does not flush the
+// drive's volatile cache.
+type BarrierMode int
+
+const (
+	SyncFullFsync BarrierMode = iota
+	SyncFsync
+)
+
+func (m BarrierMode) valid() bool { return m == SyncFullFsync || m == SyncFsync }
+func (m BarrierMode) String() string {
+	if m == SyncFsync {
+		return "fsync(2)"
+	}
+	return fullFsyncName
+}
+func syncFile(f *os.File, m BarrierMode) error {
+	if m == SyncFsync {
+		return plainFsync(f)
+	}
+	return fullFsync(f)
+}
+
 // Fixed width frames. The CRC covers the tag as well as every payload word.
 const (
 	RecordEpoch      int64 = iota + 1
@@ -136,12 +165,17 @@ func replay(f *os.File, l Ledger, repair bool) (Ledger, error) {
 }
 
 type wal struct {
-	file  *os.File
-	mode  SyncMode
-	syncs int64
+	file    *os.File
+	mode    SyncMode
+	barrier BarrierMode
+	syncs   int64
 }
 
-func openWAL(c Config, l Ledger) (*wal, Ledger, error) {
+func openWAL(c Config, l Ledger) (*wal, Ledger, error) { return openWALWithSyncMode(c, l, c.Barrier) }
+func openWALWithSyncMode(c Config, l Ledger, barrier BarrierMode) (*wal, Ledger, error) {
+	if !barrier.valid() {
+		return nil, l, errors.New("invalid WAL barrier mode")
+	}
 	flags := os.O_RDWR | os.O_APPEND
 	if c.Bootstrap {
 		if err := os.MkdirAll(c.Dir, 0700); err != nil {
@@ -153,7 +187,7 @@ func openWAL(c Config, l Ledger) (*wal, Ledger, error) {
 	if err != nil {
 		return nil, l, err
 	}
-	w := &wal{file: f, mode: c.Mode}
+	w := &wal{file: f, mode: c.Mode, barrier: barrier}
 	if !c.Bootstrap {
 		l, err = replay(f, l, true)
 		if err == nil && l.Epoch == 0 {
@@ -185,7 +219,7 @@ func (w *wal) commit(records []record) error {
 		if _, err := w.file.Write(buf); err != nil {
 			return err
 		}
-		if err := w.file.Sync(); err != nil {
+		if err := syncFile(w.file, w.barrier); err != nil {
 			return err
 		}
 		w.syncs++

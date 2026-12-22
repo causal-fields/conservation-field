@@ -1,0 +1,1217 @@
+#!/usr/bin/env python3
+"""Run with python3 -I vector_field.py. All durable state is simulated in memory.
+
+One shared probe/echo transport carries K cuts. The unmodified V2.2 control
+method makes independent proposals on each lane. Complementary grants fill blocked bundles
+after scalar proposals. No controller can query the event queue or auditor.
+"""
+import heapq
+import json
+import math
+import random
+import runpy
+from dataclasses import dataclass
+from pathlib import Path
+
+# -I excludes the script directory. Load the existing implementation without
+# editing sys.path, importing a shadow module or creating bytecode in the repo.
+base = runpy.run_path(str(Path(__file__).with_name('experiment.py')))
+V22, Edge, GAP = (base[key] for key in ('ConservationFieldV2', 'Edge', 'PROBE_GAP'))
+CENTRAL, STATIC, SCALAR, VECTOR = METHODS = (
+    'CentralLock', 'StaticVectorEscrow', 'IndependentScalarFields', 'VectorConservationField')
+
+
+def assign_seats_interval_graph(orders, C):
+    """Map order ID to seat. A new seat opens only at a new maximum clique."""
+    busy, free, seats = [], [], {}
+    opened = 0
+    for oid, l, r in sorted(orders, key=lambda x: (x[1], x[2], x[0])):
+        if l < 0 or l >= r or oid in seats:
+            raise ValueError('invalid or duplicate order')
+        while busy and busy[0][0] <= l:
+            heapq.heappush(free, heapq.heappop(busy)[1])
+        if free:
+            seat = heapq.heappop(free)
+        else:
+            if opened >= C:
+                raise ValueError('interval clique exceeds capacity')
+            seat = opened
+            opened += 1
+        seats[oid] = seat
+        heapq.heappush(busy, (r, seat))
+    return seats
+
+
+def verify_seats(orders, seats, C, K):
+    # Check the grid directly, independent of sweep order and heap state.
+    occupied = [set() for _ in range(K)]
+    assert len(seats) == len(orders) == len({o[0] for o in orders})
+    for oid, l, r in orders:
+        s = seats[oid]
+        assert type(s) is int and 0 <= s < C and 0 <= l < r <= K
+        for k in range(l, r):
+            assert s not in occupied[k], 'seat overlap'
+            occupied[k].add(s)
+            assert len(occupied[k]) <= C
+    counts = list(map(len, occupied))
+    assert len(set(seats.values())) == max(counts)
+    return counts
+
+
+class ZeroTimeWireAuditor:
+    required = frozenset('t f e q h s r a c'.split())
+    optional = frozenset('p aq d b g w'.split())
+
+    def __init__(self, n, K):
+        self.n, self.K = n, K
+        self.checked = self.bytes = 0
+
+    def check(self, i, j, m):
+        assert 0 <= i < self.n and 0 <= j < self.n and i != j
+        assert self.required <= m.keys() <= self.required | self.optional
+        assert type(m['t']) is str and m['t'] in ('ST', 'PL') and m['f'] == i
+        for key, value in m.items():
+            if key in ('s', 'r', 'a', 'c', 'b'):
+                assert type(value) is tuple and all(type(x) is int and x >= 0 for x in value)
+                if key == 'b':
+                    width = self.K + 1
+                    assert len(value) % width == 0
+                    for z in range(0, len(value), width):
+                        assert any(value[z:z+self.K]) and value[z+self.K] > 0
+                else:
+                    assert len(value) == self.K
+            elif key != 't':
+                assert type(value) is int and value >= 0
+        assert m.get('w', 0) in (0, i + 1, j + 1)
+        assert m['h'] in (0, 1) and m['q'] > 0
+        payload = json.dumps(m, separators=(',', ':')).encode()
+        self.checked += 1
+        self.bytes += 28 + len(payload)
+        return payload
+
+
+class Node:
+    def __init__(self, init, n):
+        self.init = tuple(init)
+        zero = (0,) * len(init)
+        self.sent, self.recv = [zero] * n, [zero] * n
+        self.grants, self.accepted = [0] * n, [0] * n
+        self.reserved = list(zero)
+        self.a, self.consumed, self.returned = list(init), list(zero), list(zero)
+        self.active = {}
+        # Immutable local transactions. A debit checkpoints its input frontier
+        # so replay cannot expose a negative spendable balance after reboot.
+        self.wal = []
+        self.epoch = self.seq = 0
+        self.demand = [0] * len(init)
+        self.attempts = 0
+        self.pressure = {}
+        self.booked = 0
+        self.healing = set()
+
+    def debit(self, kind, key, delta):
+        assert any(delta) and all(0 <= v <= a for v, a in zip(delta, self.a))
+        self.commit(kind, key, delta)
+
+    def release_order(self, oid):
+        # The owner resolves the entire original vector. Duplicate, foreign and
+        # unknown IDs cannot create a second credit, including after replay.
+        if oid not in self.active:
+            return False
+        self.commit('release', oid, self.active[oid])
+        return True
+
+    def commit(self, kind, key, delta):
+        frontier = (tuple(self.recv), tuple(self.accepted), tuple(self.reserved))
+        self.wal.append((kind, key, delta, frontier))
+        self.apply(kind, key, delta)
+
+    def apply(self, kind, key, delta):
+        if kind == 'release':
+            original = self.active.pop(key)
+            assert original == delta
+            for k, v in enumerate(delta):
+                self.returned[k] += v
+                self.a[k] += v
+            return
+        if kind == 'order':
+            self.active[key] = delta
+            for k, v in enumerate(delta):
+                self.consumed[k] += v
+                self.reserved[k] = max(0, self.reserved[k] - v)
+        else:
+            j, coupled = key
+            self.grants[j] += int(coupled)
+            self.sent[j] = tuple(x + y for x, y in zip(self.sent[j], delta))
+        for k, v in enumerate(delta):
+            self.a[k] -= v
+
+    def restore(self, omit=None):
+        zero = (0,) * len(self.init)
+        self.sent, self.recv = [zero] * len(self.sent), [zero] * len(self.recv)
+        self.a, self.consumed, self.returned = list(self.init), list(zero), list(zero)
+        self.active.clear()
+        self.grants, self.accepted = [0] * len(self.sent), [0] * len(self.recv)
+        self.reserved = list(zero)
+        if omit:
+            self.wal = [row for row in self.wal if row[0] != omit]
+        for kind, key, delta, frontier in self.wal:
+            self.recv, self.accepted, self.reserved = map(list, frontier)
+            self.apply(kind, key, delta)
+        for credit in self.recv:
+            for k, v in enumerate(credit):
+                self.a[k] += v
+        self.seq = 0
+        self.epoch += 1
+        self.pressure.clear()
+        self.booked = 0
+
+
+class Auditor:
+    """External ACKs, debit events and delivered high waters outlive Node.restore.
+
+    Recompute the changed row after each mutation. Other rows are immutable
+    during that event. Rescan every row and every link again at the end.
+    """
+    def __init__(self, nodes, capacity, rail):
+        self.nodes, self.capacity, self.rail = nodes, capacity, rail
+        self.init = [x.init for x in nodes]
+        self.K = len(self.init[0])
+        assert tuple(map(sum, zip(*self.init))) == capacity
+        self.orders, self.released, self.transfers = {}, set(), []
+        self.refunds = [[0] * self.K for _ in nodes]
+        self.sales = [[0] * self.K for _ in nodes]
+        self.total = [0] * self.K
+        self.sent = [[[0] * self.K for _ in nodes] for _ in nodes]
+        self.max_recv = [[[0] * self.K for _ in nodes] for _ in nodes]
+        self.stock = list(capacity)
+        self.flight = [0] * self.K
+        self.previous = self.init.copy()
+        self.checks = 0
+        self.progress = [0] * len(nodes)
+        self.last_grant = {}
+        self.turns = self.pingpong = 0
+
+    def confirmed(self, i, order):
+        oid, qty = order
+        assert oid not in self.orders and self.nodes[i].wal[-1][:3] == ('order', oid, qty)
+        self.orders[oid] = (i, qty)
+        self.progress[i] += 1
+        for k, v in enumerate(qty):
+            self.sales[i][k] += v
+            self.total[k] += v
+            assert self.total[k] <= self.capacity[k], 'oversell'
+        self.check(i)
+
+    def released_ack(self, i, oid):
+        owner, qty = self.orders[oid]
+        assert i == owner and oid not in self.released
+        self.released.add(oid)
+        self.progress[i] += 1
+        for k, v in enumerate(qty):
+            self.refunds[i][k] += v
+            self.total[k] -= v
+            assert self.total[k] >= 0
+        self.check(i)
+        assert self.nodes[i].wal[-1][:3] == ('release', oid, qty), 'release before WAL'
+
+    def moved(self, i, j, delta, coupled):
+        assert self.nodes[i].wal[-1][:3] == ('send', (j, coupled), delta)
+        if coupled:
+            pair = (min(i, j), max(i, j))
+            changes = self.progress[i] + self.progress[j]
+            last, prior = self.last_grant.get(pair, (i, changes))
+            if last != i:
+                self.turns += 1
+                self.pingpong += int(changes == prior)
+            self.last_grant[pair] = (i, changes)
+        self.transfers.append((i, j, delta, coupled))
+        for k, v in enumerate(delta):
+            self.sent[i][j][k] += v
+            self.flight[k] += v
+        self.check(i)
+
+    def received(self, i, j, packet, old):
+        for k, v in enumerate(packet):
+            assert v <= self.sent[j][i][k]
+            self.max_recv[i][j][k] = max(self.max_recv[i][j][k], v)
+            assert self.nodes[i].recv[j][k] == max(v, old[k])
+            self.flight[k] -= max(0, v - old[k])
+        self.check(i)
+
+    def rebooted(self, i, old):
+        for j, row in enumerate(old):
+            for k, v in enumerate(row):
+                self.flight[k] += v - self.nodes[i].recv[j][k]
+        self.check(i)
+
+    def check(self, i):
+        self.checks += 1
+        node = self.nodes[i]
+        assert node.consumed == self.sales[i], 'consumed regression'
+        assert node.returned == self.refunds[i], 'returned regression'
+        for j, row in enumerate(node.sent):
+            assert row == tuple(self.sent[i][j]), 'sent regression'
+        for k in range(self.K):
+            supply = self.init[i][k]
+            delivered = supply
+            for j, row in enumerate(node.recv):
+                high = self.max_recv[i][j][k]
+                assert 0 <= row[k] <= high <= self.nodes[j].sent[i][k]
+                supply += row[k] - node.sent[j][k]
+                delivered += high - self.sent[i][j][k]
+            assert 0 <= node.returned[k] <= node.consumed[k]
+            net = self.sales[i][k] - self.refunds[i][k]
+            assert delivered >= net, 'spend above delivered supply'
+            balance = supply - net
+            assert balance == node.a[k] and balance >= 0, 'local balance'
+            self.stock[k] += balance - self.previous[i][k]
+            assert self.flight[k] >= 0 and self.stock[k] + self.flight[k] + self.total[k] == self.capacity[k]
+        self.previous[i] = tuple(node.a)
+
+    def finish(self):
+        recorded, released = {}, set()
+        for i, node in enumerate(self.nodes):
+            self.check(i)
+            active = {}
+            for kind, key, qty, _ in node.wal:
+                if kind == 'order':
+                    assert key not in recorded
+                    recorded[key] = (i, qty)
+                    active[key] = qty
+                elif kind == 'release':
+                    assert active.pop(key) == qty
+                    released.add(key)
+            assert active == node.active
+            for j, row in enumerate(node.sent):
+                assert row == self.nodes[j].recv[i], 'residual flight'
+        assert recorded == self.orders and released == self.released and not any(self.flight)
+        active = [(oid, qty) for oid, (_, qty) in self.orders.items() if oid not in released]
+        if self.rail:
+            orders = []
+            for oid, qty in active:
+                l, r = qty.index(1), self.K - qty[::-1].index(1)
+                assert qty == interval(self.K, l, r)
+                orders.append((oid, l, r))
+            seats = assign_seats_interval_graph(orders, self.capacity[0])
+            assert verify_seats(orders, seats, self.capacity[0], self.K) == self.total
+        for k in range(self.K):
+            assert sum(qty[k] for _, qty in active) == self.total[k]
+            assert sum(x.a[k] for x in self.nodes) + self.total[k] == self.capacity[k], 'leak'
+
+
+def interval(K, l, r):
+    return tuple(int(l <= k < r) for k in range(K))
+
+
+def fits(stock, qty):
+    return all(a >= v for a, v in zip(stock, qty))
+
+
+class Lane(V22):
+    """Adapter for the original V2.2 control, peers, close_probe and observe_cut.
+
+    Proposals are staged, then debited in one vector transaction per recipient.
+    No lane observes the other lanes' demand or can make a partial sale.
+    """
+    def __init__(self, n, steps):
+        self.N, self.local_step = n, steps
+        self.edges = [[Edge() for _ in steps] for _ in steps]
+        self.pool, self.req_cnt = [0.] * n, [0] * n
+        self.last_control, self.sent = [0] * n, [None] * n
+        self.max_cap = self.stalls = self.coalesced = 0
+
+    def avail(self, i):
+        return self.balance
+
+    def transfer(self, i, j, amount):
+        self.plan[j][self.k] = amount
+        return True
+
+    def propose(self, i, node, k, plan):
+        self.k, self.plan, self.balance = k, plan, node.a[k] - node.reserved[k]
+        self.sent[i] = [row[k] for row in node.sent]
+        # All recipients get one consolidated report after the control pass.
+        self.control(i, self.local_step[i] - self.last_control[i], range(self.N))
+
+
+@dataclass
+class Cut:
+    own: int = -1
+    peer: int = 0
+    previous: int = 0
+    vote: int = 0
+    challenger: int = 0
+    flips: int = 0
+
+    def observe(self, i, j, own, peer):
+        # Compare attempts between matched echoes only. Require two successive
+        # contrary samples to turn a previously oriented edge. Zero means unset.
+        if self.own >= 0:
+            self.previous = self.own
+            a, b = own - self.own, peer - self.peer
+            if a or b:
+                winner = 1 + (i if (a, -i) > (b, -j) else j)
+                if not self.vote or winner == self.vote or winner == self.challenger:
+                    self.flips += int(bool(self.vote) and winner != self.vote)
+                    self.vote, self.challenger = winner, 0
+                else:
+                    self.challenger = winner
+            else:
+                self.challenger = 0
+        self.own, self.peer = own, peer
+
+
+class Field:
+    def __init__(self, initial, method, emit, audit):
+        self.nodes, self.method = initial, method
+        self.n, self.K = len(initial), len(initial[0].init)
+        self.emit_packet, self.audit = emit, audit
+        self.active, self.vector = method in (SCALAR, VECTOR), method == VECTOR
+        self.steps = [0] * self.n
+        self.lanes = [Lane(self.n, self.steps) for _ in range(self.K)] if self.active else []
+        self.reports = [{} for _ in initial]
+        self.anchor = [{} for _ in initial]
+        self.last_pulse = [-1] * self.n
+        self.cuts = self.stalls = self.last = 0
+
+    def request(self, i, order):
+        node = self.nodes[i]
+        oid, qty = order
+        node.attempts += 1
+        for k, v in enumerate(qty):
+            node.demand[k] += v
+            if self.active:
+                self.lanes[k].req_cnt[i] += v
+        ok = fits(node.a, qty)
+        if ok:
+            node.debit('order', oid, qty)
+            node.pressure.pop(qty, None)
+            self.audit.confirmed(i, order)
+        elif self.vector and any(a and v for a, v in zip(node.a, qty)):
+            node.pressure[qty] = node.attempts
+        if self.active and not ok and self.last_pulse[i] != self.steps[i]:
+            rich = [j for j, m in self.reports[i].items()
+                    if any(a < v and b for a, b, v in zip(node.a, m['a'], qty))]
+            if rich:
+                self.last_pulse[i] = self.steps[i]
+                for j in rich[:base['FANOUT']]:
+                    self.emit(i, j, 'PL')
+        return ok
+
+    def release_order(self, i, oid):
+        if not self.nodes[i].release_order(oid):
+            return False
+        self.audit.released_ack(i, oid)
+        x = self.nodes[i]
+        qty = x.wal[-1][2]
+        # Do not immediately split a returned bundle with recent local misses.
+        if self.vector and any(x.pressure.get(qty, 0) > c.previous for c in self.anchor[i].values()):
+            x.booked = x.seq
+            for k, v in enumerate(qty):
+                x.reserved[k] += v
+        return True
+
+    def emit(self, i, j, tag='ST', probe=False, ack=0):
+        x = self.nodes[i]
+        x.seq += 1
+        m = dict(t=tag, f=i, e=x.epoch, q=x.seq, h=int(j in x.healing),
+                 s=x.sent[j], r=x.recv[j], a=tuple(x.a), c=tuple(x.demand))
+        if self.vector:
+            cut = self.anchor[i].get(j, Cut())
+            m['d'], m['g'], m['w'] = x.attempts, x.grants[j], cut.vote
+            m['b'] = tuple(v for qty, seen in x.pressure.items()
+                           if seen > cut.previous and not fits(x.a, qty)
+                           and any(a and q for a, q in zip(x.a, qty)) for v in (*qty, seen))
+        if ack:
+            m['aq'] = ack
+        if probe:
+            # Unique even probe identifiers request an immediate ranging echo.
+            z = x.epoch + x.seq
+            m['p'] = z * (z + 1) + 2 * x.epoch
+            for k, lane in enumerate(self.lanes):
+                e = lane.edges[i][j]
+                e.started = x.seq
+                e.probe, e.open_ci, e.open_step = m['p'], x.demand[k], self.steps[i]
+                e.last_probe, e.open_after_credit = self.steps[i], e.hold
+                e.serial += 1
+        self.emit_packet(i, j, m)
+
+    def credit(self, i, j, m):
+        x = self.nodes[i]
+        old = x.recv[j]
+        if m['s'] == old:
+            return False
+        new = tuple(map(max, old, m['s']))
+        if old == new:
+            return False
+        x.recv[j] = new
+        if self.vector and m['g'] > x.accepted[j]:
+            x.accepted[j] = m['g']
+            free = [a - b for a, b in zip(x.a, x.reserved)]
+            after = [a + v - w for a, v, w in zip(free, new, old)]
+            for qty in sorted(x.pressure, key=x.pressure.get, reverse=True):
+                if not fits(free, qty) and fits(after, qty):
+                    x.booked = x.seq
+                    for k, v in enumerate(qty):
+                        x.reserved[k] += v
+                    break
+        for k, v in enumerate(new):
+            if v > old[k]:
+                x.a[k] += v - old[k]
+                edge = self.lanes[k].edges[i][j]
+                edge.hold, edge.open_after_credit = True, False
+        self.audit.received(i, j, m['s'], old)
+        return True
+
+    def receive(self, i, j, m):
+        advanced = self.credit(i, j, m)
+        key, step = (m['e'], m['q']), self.steps[i]
+        first = self.lanes[0].edges[i][j]
+        fresh = key > first.key
+        matched = m.get('aq') == first.probe and m['e'] >= first.key[0]
+        x = self.nodes[i]
+        if fresh:
+            self.reports[i][j] = m
+        if matched:
+            x.healing.discard(j)
+            if self.vector:
+                # A matched probe opened after the credit ends its local hold.
+                if first.started > x.booked:
+                    x.reserved = [0] * self.K
+                self.anchor[i].setdefault(j, Cut()).observe(i, j, x.attempts, m['d'])
+        for k, lane in enumerate(self.lanes):
+            e = lane.edges[i][j]
+            if fresh:
+                if m['e'] != e.key[0]:
+                    e.anchored = False
+                    e.u_bar = e.v_bar = e.cycle_bar = 0.
+                elif step - e.last_seen > max(self.n, 2 * GAP, e.limit()):
+                    e.anchored = False
+                if m['r'][k] == x.sent[j][k]:
+                    e.unacked_step = -1
+                elif m['r'][k] > e.rep_r or e.unacked_step < 0:
+                    e.unacked_step = step
+                e.key, e.rep_a, e.rep_r, e.dq = key, m['a'][k], m['r'][k], m['c'][k]
+                e.last_seen = step
+                if m['t'] == 'PL':
+                    e.pulse = step
+            if matched:
+                lane.close_probe(i, e)
+                self.cuts += int(e.anchored)
+            if matched or (fresh and m['t'] == 'PL'):
+                lane.observe_cut(i, e, m['c'][k], matched, fresh and m['t'] == 'PL')
+        if 'p' in m or advanced or (fresh and (m['t'] == 'PL' or m['r'] != x.sent[j])):
+            self.emit(i, j, ack=m.get('p', 0))
+
+    def restart(self, i, omit=None):
+        x = self.nodes[i]
+        old = x.recv
+        x.restore(omit)
+        self.audit.rebooted(i, old)
+        if not self.active:
+            return
+        self.reports[i].clear()
+        self.anchor[i].clear()
+        self.steps[i], self.last_pulse[i] = 0, -1
+        for lane in self.lanes:
+            lane.edges[i] = [Edge() for _ in self.nodes]
+            lane.pool[i] = lane.last_control[i] = 0
+        x.healing = set(range(self.n)) - {i}
+        for j in sorted(x.healing):
+            self.emit(i, j, 'PL', probe=True)
+
+    @staticmethod
+    def complementary(own, peer, qty):
+        # Two or more whole copies on every lane allow ordinary bulk flow.
+        return (not fits(own, qty) and not fits(peer, qty)
+                and all(a + b >= v for a, b, v in zip(own, peer, qty))
+                and any(max(a, b) < 2*v for a, b, v in zip(own, peer, qty)))
+
+    def couple(self, i, plan):
+        """Unblock a specific rejected vector with one peer's stranded stock.
+
+        Both sides must be short, jointly sufficient and outside the ordinary
+        bulk regime. Preserve scalar proposals on unrelated edges and resources.
+        """
+        x, step = self.nodes[i], self.steps[i]
+        coupled = set()
+        free = [a - b - sum(row[k] for row in plan) for k, (a, b) in enumerate(zip(x.a, x.reserved))]
+        for j, m in self.reports[i].items():
+            edge = self.lanes[0].edges[i][j]
+            cut = self.anchor[i].get(j)
+            if (not cut or m['h'] or j in x.healing or
+                    step - edge.last_seen > max(self.n, 2 * GAP, edge.limit())):
+                continue
+            b, width = m['b'], self.K + 1
+            remote = {b[z:z+self.K]: b[z+self.K] for z in range(0, len(b), width)}
+            # Once both sides agree, keep the receiver's complementary units
+            # out of counterflow while the missing pieces are travelling.
+            if cut.vote == m['w'] == i + 1:
+                for qty, seen in x.pressure.items():
+                    if seen <= cut.previous or not self.complementary(x.a, m['a'], qty):
+                        continue
+                    for k, v in enumerate(qty):
+                        keep = max(0, plan[j][k] - max(0, x.a[k] - v))
+                        plan[j][k] -= keep
+                        free[k] += keep
+            if cut.vote != j + 1 or m['w'] != j + 1:
+                continue
+            for qty in sorted(remote, key=remote.get, reverse=True):
+                if not self.complementary(x.a, m['a'], qty):
+                    continue
+                deficit = [max(0, v - a) for v, a in zip(qty, m['a'])]
+                need = [max(0, v - (x.sent[j][k] - m['r'][k]) - plan[j][k])
+                        for k, v in enumerate(deficit)]
+                if not any(need) or not fits(free, need):
+                    continue
+                for k, v in enumerate(need):
+                    if not v:
+                        continue
+                    e = self.lanes[k].edges[i][j]
+                    flight = x.sent[j][k] - e.rep_r
+                    if flight and e.unacked_step >= 0 and step - e.unacked_step > e.limit():
+                        self.stalls += 1
+                        break
+                    if (not e.cycle_bar or e.hold or not e.v_bar or
+                            flight + plan[j][k] + v > max(2, math.ceil(2.2 * e.nu_peer() + 1))):
+                        break
+                else:
+                    for k, v in enumerate(need):
+                        if v:
+                            plan[j][k] += v
+                            free[k] -= v
+                            coupled.add((j, k))
+                    break
+        return coupled
+
+    def wake(self, i, drain):
+        self.steps[i] += 1
+        x, step = self.nodes[i], self.steps[i]
+        plan = [[0] * self.K for _ in self.nodes]
+        coupled_legs = set()
+        if not drain and any(x.a):
+            for k, lane in enumerate(self.lanes):
+                if not x.a[k]:
+                    continue
+                if step - lane.last_control[i] < 2 and not any(
+                        m['a'][k] == 0 or m['t'] == 'PL' for m in self.reports[i].values()):
+                    continue
+                lane.propose(i, x, k, plan)
+            if self.vector:
+                coupled_legs = self.couple(i, plan)
+        for j, row in enumerate(plan):
+            if i == j:
+                continue
+            e = self.lanes[0].edges[i][j]
+            probe = e.due(step, self.n) and (not e.probe or e.expired(step, self.n))
+            # Recovery ST replays existing debits. A healing peer cannot be a
+            # target for a fresh grant on that edge until it closes a probe.
+            if j in x.healing or (j in self.reports[i] and self.reports[i][j]['h']):
+                row = [0] * self.K
+            if any(row):
+                coupled = False
+                for k, v in enumerate(row):
+                    if not v:
+                        continue
+                    edge = self.lanes[k].edges[i][j]
+                    assert x.sent[j][k] - edge.rep_r + v <= max(2, math.ceil(2.2 * edge.nu_peer() + 1))
+                    if edge.unacked_step < 0:
+                        edge.unacked_step = step
+                    self.last += int(x.a[k] == 1)
+                    if (j, k) in coupled_legs:
+                        coupled = True
+                        edge.served = (edge.key[0], edge.dq)
+                delta = tuple(row)
+                assert all(a - b >= v for a, b, v in zip(x.a, x.reserved, delta))
+                x.debit('send', (j, coupled), delta)
+                self.audit.moved(i, j, delta, coupled)
+            if probe or any(row):
+                self.emit(i, j, probe=probe)
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    n: int
+    K: int
+    C: int | tuple
+    duration: int
+    requests: int
+    trap: bool = False
+    micro: bool = False
+    split: tuple = ()
+    crash: bool = False
+    shift: bool = False
+    refunds: bool = False
+
+    @property
+    def rail(self):
+        return isinstance(self.C, int)
+
+    @property
+    def capacity(self):
+        return (self.C,) * self.K if self.rail else self.C
+
+
+CASES = (
+    Case('V1_complementary_trap', 2, 6, 1, 40, 32, trap=True),
+    Case('V1b_complementary_bulk', 2, 6, 10, 80, 100, trap=True),
+    Case('V2_12306_mixed_rush', 5, 9, 120, 100, 320),
+    Case('V3_hotspot_shift', 5, 6, 96, 100, 240, shift=True),
+    Case('V4_partition_skewed_clock', 3, 6, 120, 100, 144, split=(20, 72)),
+    Case('V5_crash_reboot', 4, 6, 96, 110, 240, crash=True),
+    Case('V6_micro_last_seat', 3, 4, 4, 50, 60, micro=True),
+    Case('V7_refund_recirculation', 2, 6, 12, 120, 268, refunds=True),
+    Case('V8_hetero_resource_bom', 2, 4, (8, 16, 3, 8), 200, 400, refunds=True),
+)
+SEEDS = range(1, 11)
+
+
+def distribute(sc, method):
+    if method == CENTRAL:
+        return [list(sc.capacity)] + [[0] * sc.K for _ in range(sc.n - 1)]
+    if not sc.rail:
+        cpu, ram, gpu, nvme = sc.capacity
+        return [[cpu, ram, 0, nvme // 2], [0, 0, gpu, nvme - nvme // 2]]
+    if sc.trap:
+        return [[sc.C * int(k % 2 == i) for k in range(sc.K)] for i in range(sc.n)]
+    if sc.micro:
+        return [[1] * sc.K, [2, 1, 2, 1], [1, 2, 1, 2]]
+    return [[sc.C // sc.n + int(i < sc.C % sc.n)] * sc.K for i in range(sc.n)]
+
+
+JOBS = ((1, 2, 0, 1), (2, 4, 1, 2), (4, 8, 2, 2), (1, 6, 0, 2))
+
+
+def workload(sc, seed):
+    rng = random.Random(seed * 104729 + 3)
+    if not sc.rail:
+        out = []
+        for t in sorted(rng.uniform(0, sc.duration) for _ in range(sc.requests)):
+            hot = int(t // 50) % 2
+            i = hot if rng.random() < .65 else 1 - hot
+            qty = rng.choices(JOBS, weights=(1, 5, 3, 1))[0]
+            out.append((t, i, qty, t + rng.uniform(6, 14)))
+        return out
+    full = (1,) * sc.K
+    if sc.refunds:
+        # Each node sells six complete layers before the first wake. Four
+        # layers use three adjacent tickets. Cancel opposite halves in waves.
+        out = []
+        for i in range(sc.n):
+            out.extend([(.01, i, full, None), (.01, i, full, 12 + 4*i)])
+            for wave in range(4):
+                for l, r in ((0, 1), (1, 3), (3, 6)):
+                    cancel = (l < 3) == (i == 0)
+                    end = 25 + 21*wave + rng.uniform(0, 2) if cancel else None
+                    out.append((.02, i, interval(sc.K, l, r), end))
+        for k in range((sc.requests - len(out)) // 2):
+            t = k + rng.uniform(.3, .7)
+            for i in rng.sample(range(sc.n), sc.n):
+                out.append((t, i, full, None))
+        return out
+    if sc.trap or sc.micro:
+        # Paired equal demand is the adversarial symmetry, with independently
+        # jittered burst positions and shuffled order of arrivals at each burst.
+        out = []
+        for b in range(sc.requests // sc.n):
+            t = (b + rng.uniform(.35, .65)) * sc.duration * sc.n / sc.requests
+            for i in rng.sample(range(sc.n), sc.n):
+                out.append((t, i, full, None))
+        return out
+    out = []
+    for t in sorted(rng.uniform(0, sc.duration) for _ in range(sc.requests)):
+        if sc.split:
+            i = rng.randrange(sc.n)
+        else:
+            hot = 1 if sc.crash else (4 if sc.shift and t >= sc.duration / 2 else 0)
+            i = hot if rng.random() < (.72 if sc.crash or sc.shift else .56) else rng.randrange(sc.n)
+        u = rng.random()
+        if u < .32:
+            l, r = 0, sc.K
+        elif sc.shift and u < .76:
+            l, r = (0, 3) if i == 0 else (3, 6)
+        else:
+            length = rng.randint(1, 2) if u > .68 else rng.randint(3, sc.K - 1)
+            l = rng.randrange(sc.K - length + 1)
+            r = l + length
+        out.append((t, i, interval(sc.K, l, r), None))
+    return out
+
+
+class Simulation:
+    """Only the harness knows simulation coordinates, skew and fault windows."""
+    def __init__(self, sc, method, seed, record=False, replay=False):
+        self.sc, self.method = sc, method
+        self.rng = random.Random(7919 * seed + 17)
+        self.rates = [1.] * sc.n
+        if sc.split:
+            self.rates[:2] = [2.5, .4]
+        self.queue, self.seq, self.now = [], 0, 0.
+        self.record, self.replay = record, replay
+        self.inputs, self.outputs = [], []
+        self.wire = ZeroTimeWireAuditor(sc.n, sc.K)
+        self.emitted = self.duplicates = self.drops = 0
+        self.attempts = self.false = self.part = self.part_ok = self.down_reject = 0
+        self.acks, self.releases = {}, set()
+        self.rebooked = 0
+        self.down = set()
+        self.crashed = self.restored = self.lost_receipts = 0
+        nodes = [Node(row, sc.n) for row in distribute(sc, method)]
+        self.audit = Auditor(nodes, sc.capacity, sc.rail)
+        self.field = Field(nodes, method, self.send, self.audit)
+
+    def at(self, t, kind, *args):
+        self.seq += 1
+        heapq.heappush(self.queue, (t, self.seq, kind, args))
+
+    def partition(self):
+        p = self.sc.split
+        return bool(p and p[0] <= self.now < p[1])
+
+    def send(self, i, j, m):
+        self.emitted += 1
+        payload = self.wire.check(i, j, m)
+        if self.record or self.replay:
+            self.outputs.append((i, j, payload))
+        if self.replay:
+            return
+        if self.partition() and 0 in (i, j):
+            self.drops += 1
+            return
+        sync = self.sc.trap or self.sc.micro
+        copies = 1 + int(not sync and self.rng.random() < .07)
+        if copies == 2:
+            self.duplicates += 1
+            self.wire.bytes += 28 + len(payload)
+        for _ in range(copies):
+            if not sync and self.rng.random() < (.12 if self.sc.crash else .03):
+                self.drops += 1
+                continue
+            delay = .125 if sync else self.rng.uniform(.65, 1.35)
+            if not sync and self.rng.random() < .08:
+                delay += self.rng.uniform(0, 3)
+            self.at(self.now + delay, 'message', j, i, m)
+
+    def arrive(self, i, order):
+        self.attempts += 1
+        part = self.partition()
+        self.part += int(part)
+        # Ideal pooled oracle: instantaneous reliable access whenever connected.
+        # No replication, queue, RPC traffic or majority checks are charged.
+        if i in self.down:
+            self.down_reject += 1
+            ok = False
+        elif self.method == CENTRAL:
+            ok = (not part or i == 0) and self.field.request(0, order)
+        else:
+            ok = self.field.request(i, order)
+        self.part_ok += int(ok and part)
+        if ok:
+            oid, qty = order
+            assert oid not in self.acks
+            self.acks[oid] = (0 if self.method == CENTRAL else i, qty)
+            if self.sc.rail and self.releases and qty == (1,) * self.sc.K:
+                self.rebooked += 1
+        else:
+            self.false += int(all(a + v <= c for a, v, c in
+                                  zip(self.audit.total, order[1], self.sc.capacity)))
+
+    def dispatch(self, kind, args):
+        i = args[0]
+        if kind == 'tick':
+            self.at(self.now + 1 / self.rates[i], 'tick', i)
+            kind, args = 'wake', (i, self.now >= self.sc.duration)
+        if kind in ('wake', 'message') and i in self.down:
+            return
+        if kind == 'message' and self.partition() and 0 in args[:2]:
+            self.drops += 1
+            return
+        if self.record:
+            self.inputs.append((kind, args))
+        if kind == 'wake':
+            self.field.wake(*args)
+        elif kind == 'arrival':
+            self.arrive(*args)
+        elif kind == 'release':
+            _, oid = args
+            if oid in self.acks:
+                owner, _ = self.acks[oid]
+                ok = self.field.release_order(owner, oid)
+                assert ok and oid not in self.releases
+                self.releases.add(oid)
+        elif kind == 'message':
+            _, j, m = args
+            x = self.field.nodes[i]
+            if (self.sc.crash and i == 1 and not self.crashed and self.now >= self.sc.duration / 3
+                    and any(a > b for a, b in zip(x.consumed, x.init))
+                    and any(a > b for a, b in zip(m['s'], x.recv[j]))):
+                # Actual importer, credited a fresh vector but has not ACKed it.
+                assert self.field.credit(i, j, m)
+                self.crash(i)
+            else:
+                self.field.receive(*args)
+        elif kind == 'crash':
+            self.crash(i)
+        elif kind == 'restart':
+            x = self.field.nodes[i]
+            before = sum(map(sum, x.recv))
+            self.field.restart(i)
+            self.lost_receipts = before - sum(map(sum, x.recv))
+            self.down.remove(i)
+            self.restored += 1
+        else:
+            raise AssertionError(kind)
+
+    def crash(self, i):
+        self.down.add(i)
+        self.crashed += 1
+        self.at(self.now + 7, 'restart', i)
+
+    def run(self, requests):
+        for oid, (t, i, qty, end) in enumerate(requests):
+            assert 0 <= i < self.sc.n and len(qty) == self.sc.K and any(qty)
+            assert all(type(v) is int and v >= 0 for v in qty)
+            self.at(t, 'arrival', i, (oid, qty))
+            if end is not None and end <= self.sc.duration:
+                assert t < end
+                self.at(end, 'release', i, oid)
+        if self.field.active:
+            for i in range(self.sc.n):
+                self.at(.05 / self.rates[i], 'tick', i)
+        elif self.sc.crash:
+            self.at(self.sc.duration / 3, 'crash', 1)
+        end = self.sc.duration + 60
+        while self.queue and self.queue[0][0] <= end:
+            self.now, _, kind, args = heapq.heappop(self.queue)
+            if kind == 'release' and self.sc.rail and self.sc.refunds and not self.releases:
+                assert tuple(self.audit.total) == self.sc.capacity, 'incomplete prefill'
+            self.dispatch(kind, args)
+        assert self.attempts == len(requests)
+        assert self.releases == {oid for oid in self.acks if requests[oid][3] is not None
+                                 and requests[oid][3] <= self.sc.duration}
+        if self.sc.crash:
+            assert self.crashed == self.restored == 1, ('crash not exercised', self.method)
+            if self.field.active:
+                assert self.lost_receipts > 0 and not self.field.nodes[1].healing
+        self.finish()
+
+    def finish(self):
+        assert self.acks == self.audit.orders, 'client ACK set differs from confirmed orders'
+        assert self.releases == self.audit.released
+        self.audit.finish()
+        assert self.emitted == self.wire.checked
+        assert not self.down
+        # Count any reversal on a directed pair and segment, including those
+        # caused by real demand shifts. No arbitrary physical-time window.
+        history = {}
+        self.reversals = self.coupled = 0
+        for i, j, delta, is_bundle in self.audit.transfers:
+            self.coupled += int(is_bundle)
+            for k, v in enumerate(delta):
+                if not v:
+                    continue
+                pair = (min(i, j), max(i, j), k)
+                self.reversals += int(history.get(pair, i) != i)
+                history[pair] = i
+
+
+    def metrics(self):
+        left = self.sc.C - max(self.audit.total) if self.sc.rail else 0
+        return dict(ok=len(self.acks), false=self.false, legs=sum(self.audit.total),
+                    rebooked=self.rebooked, net=tuple(self.audit.total),
+                    jobs=tuple(sum(qty == job for _, qty in self.acks.values()) for job in JOBS),
+                    released=len(self.releases), active=len(self.acks)-len(self.releases),
+                    full_left=left, part=self.part, part_ok=self.part_ok, turns=self.audit.turns, pingpong=self.audit.pingpong,
+                    flips=sum(c.flips for row in self.field.anchor for c in row.values()),
+                    moves=len(self.audit.transfers), coupled=self.coupled, reverse=self.reversals,
+                    last=self.field.last,
+                    stalls=self.field.stalls + sum(l.stalls for l in self.field.lanes),
+                    checks=self.audit.checks, pkts=self.emitted, wire=self.wire.bytes,
+                    lost=self.lost_receipts, down=self.down_reject, cuts=self.field.cuts)
+
+
+def test_wire():
+    w = ZeroTimeWireAuditor(2, 2)
+    valid = dict(t='ST', f=0, e=0, q=1, h=0, s=(0, 0), r=(0, 0), a=(1, 0), c=(1, 1))
+    w.check(0, 1, valid)
+    invalid = [dict(ms=1), dict(timestamp=0), dict(rate=1), dict(t='TIME'), dict(p=True),
+               dict(s=(1.0, 0)), dict(a=(-1, 1)), dict(r=(0,)), dict(c=(1, False)),
+               dict(b=(0, 0, 1)), dict(b=(1, 1)), dict(w=3), dict(b=(0, 2, .5)), dict(g='1'), dict(d=2.5)]
+    for bad in invalid:
+        try:
+            w.check(0, 1, {**valid, **bad})
+        except AssertionError:
+            continue
+        raise AssertionError(('wire accepted malformed packet', bad))
+    assert w.checked == 1
+    return len(invalid)
+
+
+def test_seats():
+    orders = [(19, 2, 5), (5, 0, 2), (4, 1, 4)]
+    seats = assign_seats_interval_graph(orders, 2)
+    assert seats[19] == seats[5]
+    verify_seats(orders, seats, 2, 5)
+    for bad in ({19: 0, 5: 0, 4: 0}, {19: 2, 5: 0, 4: 1}, {19: 0, 5: 0}):
+        try:
+            verify_seats(orders, bad, 2, 5)
+        except AssertionError:
+            continue
+        raise AssertionError('invalid seating accepted')
+    try:
+        assign_seats_interval_graph(orders, 1)
+    except ValueError:
+        return
+    raise AssertionError('uncolorable clique accepted')
+
+
+def test_last_unit():
+    sc = Case('cold donor', 2, 1, 2, 64, 64)
+    for method in (SCALAR, VECTOR):
+        sim = Simulation(sc, method, 1)
+        sim.run([(i + .5, 1, (1,), None) for i in range(sc.requests)])
+        assert len(sim.audit.orders) == 2 and sim.audit.transfers == [(0, 1, (1,), False)]
+        assert sim.field.last == 1
+
+
+def test_demand_priority():
+    sc = CASES[0]
+    for hot in (0, 1):
+        sim = Simulation(sc, VECTOR, 1)
+        sim.run([(t + .5, i, (1,)*sc.K, None) for t in range(0, sc.duration, 2) for i in (0, 1, hot)])
+        assert len(sim.audit.transfers) == len(sim.acks) == 1
+        i, j, delta, coupled = sim.audit.transfers[0]
+        assert coupled and (i, j) == (1 - hot, hot) and sum(delta) == sc.K // 2
+        assert next(iter(sim.acks.values()))[0] == hot
+
+
+def snapshot(sim):
+    rows = [(x.a, x.consumed, x.returned, x.active, x.sent, x.recv, x.wal, x.reserved) for x in sim.field.nodes]
+    return json.dumps((rows, sim.acks, sorted(sim.releases), sim.audit.transfers), separators=(',', ':')).encode()
+
+
+def test_replay(sc, seed):
+    source = Simulation(sc, VECTOR, seed, record=True)
+    source.run(workload(sc, seed))
+    assert bool(source.releases) == sc.refunds
+    assert source.coupled and source.duplicates and source.drops
+    expected = snapshot(source)
+    schedules = []
+    for rates in ([1.] * sc.n, [2.5, .4] + [1.] * (sc.n - 2)):
+        replay = Simulation(sc, VECTOR, seed, replay=True)
+        replay.rates = rates
+        # Replay supplies the wake order as well as the deliveries. Each local
+        # scheduler advances independently. No fresh network delivery is allowed.
+        due = [.05 / rate for rate in rates]
+        for kind, args in source.inputs:
+            if kind == 'wake':
+                i = args[0]
+                replay.now = due[i]
+                due[i] += 1 / replay.rates[i]
+            replay.dispatch(kind, args)
+        replay.finish()
+        schedules.append(due)
+        assert snapshot(replay) == expected and replay.outputs == source.outputs
+        assert replay.wire.checked == source.wire.checked == len(source.outputs)
+    assert schedules[0] != schedules[1]
+    print(f'PASS causal replay {sc.name} 2/2 events={len(source.inputs)} packets={len(source.outputs)} '
+          f'transfers={len(source.audit.transfers)} coupled={source.coupled} releases={len(source.releases)}')
+
+
+def test_refund_recovery():
+    # Replay the same sale with durable and deliberately broken refund paths.
+    # The external ACK ledger survives both faults, even when the WAL is stale.
+    mutable = stale = 0
+    for seed in SEEDS:
+        sc = CASES[-1] if seed % 2 else CASES[-2]
+        for naive in (False, True):
+            sim = Simulation(sc, VECTOR, seed)
+            sim.run(workload(sc, seed))
+            oid = max((o for o in sim.acks if o not in sim.releases), key=lambda o: sum(sim.acks[o][1]))
+            i, qty = sim.acks[oid]
+            x = sim.field.nodes[i]
+            assert not sim.field.release_order(1 - i, oid)
+            assert not sim.field.release_order(i, -1)
+            if naive:
+                x.active.pop(oid)
+                for k, v in enumerate(qty):
+                    x.consumed[k] -= v
+                    x.a[k] += v
+                try:
+                    sim.audit.released_ack(i, oid)
+                except AssertionError as exc:
+                    if str(exc) != 'consumed regression':
+                        raise
+                    mutable += 1
+                try:
+                    sim.field.restart(i)
+                except AssertionError as exc:
+                    if str(exc) != 'returned regression':
+                        raise
+                    stale += 1
+            else:
+                balance = x.a.copy()
+                sim.dispatch('release', (i, oid))
+                sim.field.restart(i)
+                assert x.a == [a + v for a, v in zip(balance, qty)]
+                assert not sim.field.release_order(i, oid)
+                sim.arrive(i, (sc.requests, qty))
+                assert sc.requests in sim.acks and x.a == balance
+                sim.finish()
+    assert mutable == stale == len(SEEDS)
+    print(f'PASS durable refund/reboot/reuse={len(SEEDS)}/{len(SEEDS)} duplicate, foreign and unknown rejected')
+    print(f'PASS naive-mutable-refund detected={mutable}/{len(SEEDS)} stale_replay={stale}/{len(SEEDS)} missed=0')
+
+
+def negative_controls():
+    sc = next(c for c in CASES if c.crash)
+    for mode, kind in (('consumed', 'order'), ('sent', 'send')):
+        caught = packets = 0
+        for seed in SEEDS:
+            # Run through real importer failure, drain, and positive audit first.
+            # Then lose only the selected durable entries at a second reboot.
+            sim = Simulation(sc, VECTOR, seed)
+            sim.run(workload(sc, seed))
+            packets += sim.wire.checked
+            victim = max(range(sc.n), key=lambda i: sum(row[0] == kind for row in sim.field.nodes[i].wal))
+            assert any(row[0] == kind for row in sim.field.nodes[victim].wal)
+            try:
+                sim.field.restart(victim, omit=kind)
+            except AssertionError as exc:
+                if str(exc) != mode + ' regression':
+                    raise
+                caught += 1
+        assert caught == len(SEEDS)
+        print(f'PASS noWAL-{mode} detected={caught}/{len(SEEDS)} missed=0 audited_packets={packets}')
+
+
+def report(sc, results):
+    print(f'\n{sc.name} N={sc.n} K={sc.K} C={sc.C} requests={sc.requests * len(SEEDS)}')
+    print('method orders min..max released active false occupied full_left moves coupled reversals '
+          'turns max_turns pingpong last stalls packets bytes checks')
+    for method, rows in results.items():
+        totals = {k: sum(row[k] for row in rows) for k in rows[0] if k not in ('net', 'jobs')}
+        sales = [row['ok'] for row in rows]
+        print(method, totals['ok'], f'{min(sales)}..{max(sales)}', totals['released'], totals['active'],
+              totals['false'], totals['legs'] if sc.rail else '-', totals['full_left'] if sc.rail else '-',
+              totals['moves'], totals['coupled'], totals['reverse'], totals['turns'], max(r['turns'] for r in rows),
+              *(totals[k] for k in ('pingpong', 'last', 'stalls', 'pkts', 'wire', 'checks')))
+        if sc.split:
+            print('  partition accepted=%d/%d (%.3f%%)' % (totals['part_ok'], totals['part'],
+                                                          100 * totals['part_ok'] / totals['part']))
+        if sc.crash:
+            print(f"  reboots={len(rows)} down_rejections={totals['down']} receipt_units_rebuilt={totals['lost']}")
+        if sc.refunds and sc.rail:
+            print(f"  full_after_refunds={totals['rebooked']} above_full_refunds={totals['rebooked'] - 2*len(rows)}")
+        if not sc.rail:
+            jobs, net = (tuple(map(sum, zip(*(r[key] for r in rows)))) for key in ('jobs', 'net'))
+            print(f'  admitted_by_type={jobs} net_active_resources={net}')
+    if sc.shift:
+        print(f'PASS both 0-4 endpoints reoriented from 0 to 4 exactly once={len(SEEDS)}/{len(SEEDS)}')
+    if sc.refunds:
+        for method in (STATIC, SCALAR):
+            diff = [v['ok'] - b['ok'] for v, b in zip(results[VECTOR], results[method])]
+            print(f'  vector vs {method} orders={sum(diff):+d} wins={sum(d > 0 for d in diff)} '
+                  f'ties={diff.count(0)} losses={sum(d < 0 for d in diff)}')
+            if not sc.rail:
+                assert sum(diff) > 0
+                assert sum(r['false'] for r in results[VECTOR]) < sum(r['false'] for r in results[method])
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError('Run without -O to enable all audits')
+    print('Vector conservation field | deterministic seeds 1..10 | exact sums, min..max orders per seed')
+    print('Direct V2.2 scalar proposals first. Both endpoints must agree on the recipient of a blocked bundle.')
+    print('Matched attempt deltas, lower ID ties, two contrary cuts to switch. Local wake order only, no wire time.')
+    print('CentralLock = ideal instantaneous pooled online admission at node 0, reachable clients only, RPC cost omitted.')
+    print('Static and both fields share the same split, including alternating V1/V1b and V6 remainder.')
+    print('V1/V1b/V6 use paired bursts and symmetric reliable links. Others use jitter, 7% duplication,')
+    print('8% extra delay, 3% loss (V5 12%). V4 isolates node 0, local schedulers 2.5x/0.4x/1x.')
+    print('V5 crashes importer 1 after credit before ACK, static/central lose ingress 1 at one third of demand duration.')
+    print('V7 sells out before cancellation. Per seed 2 full refunds and 4 waves of 1+2 vs 3 returned legs.')
+    print(f'V8 CPU/RAM vs GPU, NVMe split evenly. Job vectors={JOBS}, weights=1/5/3/1, durations=6..14.')
+    print('Releases stop at workload end. Drain delivers transfers only. Orders are gross admissions, active is net.')
+    print('false = rejected with pooled capacity. occupied = active seat-legs. full_left = pooled full trips left.')
+    print('moves = transfer debits, coupled = moves including complementary units, reversals = all pair-lane changes.')
+    print('turns = coupled pair direction changes, max_turns per seed, pingpong = turns without intervening admission')
+    print('or release at either endpoint. last = last-unit lanes moved, stalls = breaker checks. Bytes include headers,')
+    print('duplicates, drops and drain. Wire audit counts original packets before network faults.')
+    n = test_wire()
+    print(f'PASS invalid wire rejected={n}/{n}')
+    test_seats()
+    print('PASS touching intervals reuse a seat, bad coloring/capacity rejected=4/4')
+    test_last_unit()
+    print('PASS scalar [1,0] cold donor=2/2, one transfer each')
+    test_demand_priority()
+    print('PASS asymmetric demand=2/2, hotter recipient wins with either node ID')
+    print('Fixed-input replay under 1x and 2.5x/0.4x verifies byte-identical packets, WAL, ACKs and transfers.')
+    for sc in CASES:
+        if sc.shift or sc.refunds:
+            test_replay(sc, 6)
+    test_refund_recovery()
+    negative_controls()
+    runs = checked = colored = assigned = checks = cuts = turns = 0
+    for sc in CASES:
+        results = {method: [] for method in METHODS}
+        for seed in SEEDS:
+            requests = workload(sc, seed)
+            assert len(requests) == sc.requests
+            for method in METHODS:
+                sim = Simulation(sc, method, seed)
+                sim.run(requests)
+                row = sim.metrics()
+                results[method].append(row)
+                if sim.field.active:
+                    assert row['cuts'] > 0
+                assert not row['pingpong'] and row['turns'] <= row['flips']
+                if method == VECTOR:
+                    if sc.trap or sc.micro:
+                        assert not row['full_left'] and not row['reverse']
+                        if sc.micro or sc.C == 1:
+                            assert row['coupled']
+                    if sc.shift:
+                        for i, j in ((0, 4), (4, 0)):
+                            cut = sim.field.anchor[i][j]
+                            assert cut.flips == 1 and cut.vote == 5
+                    if sc.refunds:
+                        assert row['coupled'] and row['released'] and row['active']
+                        if sc.rail:
+                            assert row['rebooked'] == 6 and not row['full_left']
+                            assert {sim.acks[o][0] for o in sim.releases} == {0, 1}
+                            returned = sorted(sum(sim.acks[o][1]) for o in sim.releases)
+                            assert returned == [1]*4 + [2]*4 + [3]*4 + [6]*2
+                        else:
+                            assert row['jobs'][1] and row['moves']
+                if method == SCALAR and sc.trap and sc.C == 1:
+                    assert row['ok'] == 0
+                if sc.rail:
+                    colored += 1
+                    assigned += row['active']
+                runs += 1
+                checked += row['pkts']
+                checks += row['checks']
+                cuts += row['cuts']
+                turns += row['turns']
+        if sc.split:
+            assert sum(r['part_ok'] for r in results[VECTOR]) > sum(r['part_ok'] for r in results[CENTRAL])
+            assert sum(r['stalls'] for r in results[VECTOR]) > 0
+        if sc.trap and sc.C > 1:
+            assert [r['false'] for r in results[VECTOR]] == [r['false'] for r in results[SCALAR]]
+        if not sc.rail:
+            assert all(sum(r['jobs'][k] for r in results[VECTOR]) > 0 for k in range(len(JOBS)))
+        report(sc, results)
+    print(f'\nPASS main runs={runs}/{len(CASES) * len(SEEDS) * len(METHODS)} failed=0 ledger_checks={checks} '
+          f'matched_leg_cuts={cuts} wire_audited={checked}/{checked}')
+    print(f'PASS active rail coloring={colored}/{colored} assigned={assigned}/{assigned} seat_switches=0 overlaps=0')
+    print(f'PASS weighted resource audits={runs-colored}/{runs-colored} oversells=0 negative_balances=0 mass_errors=0')
+    print(f'PASS WAL_mismatches=0 residual_flight=0 leaks=0 coupled_turns={turns} coupled_pingpong=0')
+    print('Limits: simulated in-memory WAL and crash faults, no disk/CPU latency, no real-time seat selection or global FIFO.')
+    print('Fixed-input replay does not imply identical live schedules. Scalar moves may reverse. Local votes can disagree.')
+    print('A greedy central pool is no offline optimum. Results cover these workloads only, no throughput or liveness guarantee.')
+
+
+if __name__ == '__main__':
+    main()

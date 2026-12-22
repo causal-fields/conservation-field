@@ -1,0 +1,1742 @@
+=========================================================================
+Official Java TLC2 Model Checker Verification Suite (-workers 1)
+Specification: formal/ConservationFieldProtocol.tla
+=========================================================================
+
+-------------------------------------------------------------------------
+[TLC2 1/4] Config: formal/ConservationFieldProtocol.cfg
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 68 and seed -2380125259610072132 with 1 worker on 10 cores with 5461MB heap and 64MB offheap memory [pid: 29148] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/cf-tla-run/formal/ConservationFieldProtocol.tla
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1960456783817696966/Integers.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1960456783817696966/FiniteSets.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1960456783817696966/Sequences.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1960456783817696966/Naturals.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationFieldProtocol
+Linting of module ConservationFieldProtocol
+Starting... (2026-12-21 19:27:41)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 19:27:41.
+Progress(11) at 2026-12-21 19:27:44: 7,880 states generated (7,880 s/min), 4,207 distinct states found (4,207 ds/min), 1,897 states left on queue.
+Progress(19) at 2026-12-21 19:28:44: 159,754 states generated (151,874 s/min), 72,135 distinct states found (67,928 ds/min), 13,795 states left on queue.
+Progress(23) at 2026-12-21 19:29:44: 292,068 states generated (132,314 s/min), 123,079 distinct states found (50,944 ds/min), 11,205 states left on queue.
+Progress(32) at 2026-12-21 19:30:44: 424,323 states generated (132,255 s/min), 168,709 distinct states found (45,630 ds/min), 252 states left on queue.
+Progress(35) at 2026-12-21 19:30:45: 425,213 states generated, 168,895 distinct states found, 0 states left on queue.
+Checking 2 branches of temporal properties for the complete state space with 337790 total distinct states at (2026-12-21 19:30:45)
+Finished checking temporal properties in 01s at 2026-12-21 19:30:46
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 2.3E-9
+  based on the actual fingerprints:  val = 6.8E-10
+425213 states generated, 168895 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 35.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
+Finished in 03min 05s at (2026-12-21 19:30:46)
+[TLC2 1/4] Exit Code: 0
+
+-------------------------------------------------------------------------
+[TLC2 2/4] Config: formal/ConservationFieldProtocol_NoCoalesce.cfg
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 67 and seed -2750489803752803341 with 1 worker on 10 cores with 5461MB heap and 64MB offheap memory [pid: 29739] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/cf-tla-run/formal/ConservationFieldProtocol.tla
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-10200825267805891307/Integers.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-10200825267805891307/FiniteSets.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-10200825267805891307/Sequences.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-10200825267805891307/Naturals.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationFieldProtocol
+Linting of module ConservationFieldProtocol
+Starting... (2026-12-21 19:30:47)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 19:30:47.
+Error: Deadlock reached.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<0, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 2: <RecordDemand(1) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<1, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 3: <RecordDemand(1) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 4: <RecordDemand(2) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 5: <ConsumeBundle(1) line 309, col 5 to line 323, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 6: <EmitEcho(2,1) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1100]}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 7: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 1>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 8: <EmitEcho(1,2) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<1, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1201]}
+/\ obs_pend = <<<<0, 1>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 9: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 10: <EmitEcho(2,1) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1100]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 11: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+906 states generated, 546 distinct states found, 161 states left on queue.
+The depth of the complete state graph search is 11.
+Finished in 00s at (2026-12-21 19:30:47)
+[TLC2 2/4] Exit Code: 11
+
+-------------------------------------------------------------------------
+[TLC2 3/4] Config: formal/ConservationFieldProtocol_PingPong.cfg
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 95 and seed 3165367875826170525 with 1 worker on 10 cores with 5461MB heap and 64MB offheap memory [pid: 29741] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/cf-tla-run/formal/ConservationFieldProtocol.tla
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-11639979740282424175/Integers.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-11639979740282424175/FiniteSets.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-11639979740282424175/Sequences.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-11639979740282424175/Naturals.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationFieldProtocol
+Linting of module ConservationFieldProtocol
+Starting... (2026-12-21 19:30:47)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 19:30:47.
+Progress(21) at 2026-12-21 19:30:50: 6,372 states generated (6,372 s/min), 3,278 distinct states found (3,278 ds/min), 317 states left on queue.
+Progress(33) at 2026-12-21 19:30:52: 9,588 states generated, 4,621 distinct states found, 0 states left on queue.
+Checking 2 branches of temporal properties for the complete state space with 9242 total distinct states at (2026-12-21 19:30:52)
+Error: Temporal properties EventualQuiescence and EventualDepletion were violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<0, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 2: <RecordDemand(1) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<1, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 3: <RecordDemand(2) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<1, 1>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 4: <RecordDemand(1) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 5: <EmitEcho(2,1) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1100]}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 6: <ConsumeBundle(1) line 309, col 5 to line 323, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1100]}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 7: <EmitEcho(1,2) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1100], [a |-> <<1, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1201]}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 8: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<1, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1201]}
+/\ obs_pend = <<<<0, 1>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 9: <CoalesceTransfer(1,2,1) line 392, col 5 to line 393, col 31 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1202], [a |-> <<1, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1201]}
+/\ obs_pend = <<<<0, 1>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 10: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1202]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 11: <CoalesceTransfer(2,1,2) line 392, col 5 to line 393, col 31 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 1>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1101], [a |-> <<0, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1202]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 12: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1202, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 1>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1101]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 13: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1101>>, <<1202, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 14: <EmitEcho(1,2) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1101>>, <<1202, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 0>>, r |-> <<0, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1203]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 15: <EmitEcho(2,1) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1101>>, <<1202, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 0>>, r |-> <<0, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1203], [a |-> <<1, 0>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 1>>, r |-> <<1, 0>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1102]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 16: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1102>>, <<1202, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 0>>, r |-> <<0, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1203]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 17: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1102>>, <<1203, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 18: <CoalesceTransfer(2,1,1) line 392, col 5 to line 393, col 31 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1102>>, <<1203, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<1, 1>>, r |-> <<1, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1103]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 19: <CoalesceTransfer(1,2,2) line 392, col 5 to line 393, col 31 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1102>>, <<1203, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<1, 1>>, r |-> <<1, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1103], [a |-> <<0, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 1>>, r |-> <<0, 1>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1204]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 20: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1102>>, <<1204, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<1, 1>>, r |-> <<1, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1103]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 21: <EmitEcho(2,1) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1102>>, <<1204, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<1, 1>>, r |-> <<1, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1103], [a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<1, 1>>, r |-> <<1, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1104]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 22: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1103>>, <<1204, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<1, 1>>, r |-> <<1, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1104]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 23: <EmitEcho(1,2) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1103>>, <<1204, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 1>>, dem |-> 1, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<1, 1>>, r |-> <<1, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1104], [a |-> <<1, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 1>>, r |-> <<1, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1205]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 24: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 1>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1104>>, <<1204, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<1, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 1>>, r |-> <<1, 1>>, pend |-> 1, req_ack |-> FALSE, stamp |-> 1205]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 25: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1104>>, <<1205, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 1>>>>, <<<<1, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 26: <RecyclePingPongWindow line 483, col 5 to line 516, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 27: <CoalesceTransfer(1,2,1) line 392, col 5 to line 393, col 31 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1100>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<1, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1202]}
+/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 1>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+Back to state 11: <CoalesceTransfer(2,1,2) line 392, col 5 to line 393, col 31 of module ConservationFieldProtocol>
+
+Finished checking temporal properties in 00s at 2026-12-21 19:30:52
+9588 states generated, 4621 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 33.
+Finished in 04s at (2026-12-21 19:30:52)
+[TLC2 3/4] Exit Code: 13
+
+-------------------------------------------------------------------------
+[TLC2 4/4] Config: formal/ConservationFieldProtocol_NaiveRefund.cfg
+-------------------------------------------------------------------------
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+Running breadth-first search Model-Checking with fp 34 and seed 8338566350383873706 with 1 worker on 10 cores with 5461MB heap and 64MB offheap memory [pid: 29753] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/tmp/cf-tla-run/formal/ConservationFieldProtocol.tla
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-15422432315058114769/Integers.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-15422432315058114769/FiniteSets.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-15422432315058114769/Sequences.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-15422432315058114769/Naturals.tla (jar:file:/private/tmp/cf-tla-run/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module ConservationFieldProtocol
+Linting of module ConservationFieldProtocol
+Starting... (2026-12-21 19:30:52)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 19:30:52.
+Error: Invariant NoOversell is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<0, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 2: <RecordDemand(1) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<1, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 3: <RecordDemand(1) line 288, col 5 to line 300, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
+
+State 4: <ConsumeBundle(1) line 309, col 5 to line 323, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 5: <EmitEcho(1,2) line 417, col 5 to line 435, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<-1, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<1, 0>>, dem |-> 2, healing |-> FALSE, src |-> 1, dst |-> 2, s |-> <<0, 0>>, r |-> <<0, 0>>, pend |-> 1, req_ack |-> TRUE, stamp |-> 1201]}
+/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 6: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 7: <CausalTransfer(2,1,2) line 363, col 5 to line 364, col 31 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, -1>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {[a |-> <<0, 0>>, dem |-> 0, healing |-> FALSE, src |-> 2, dst |-> 1, s |-> <<0, 1>>, r |-> <<0, 0>>, pend |-> 0, req_ack |-> TRUE, stamp |-> 1001]}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 8: <ProgressStep line 670, col 8 to line 670, col 41 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1001>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 9: <ConsumeBundle(1) line 309, col 5 to line 323, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<0, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1001>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 0
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<2, 2>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<2, 2>>, <<0, 0>>>>
+
+State 10: <ClientRefund(1) line 580, col 5 to line 606, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<1, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1001>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 1
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<2, 2>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 11: <ConsumeBundle(1) line 309, col 5 to line 323, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<1, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1001>>, <<1201, -1>>>>
+/\ dups = 0
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 1
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<3, 3>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<2, 2>>, <<0, 0>>>>
+
+State 12: <RetryRefundRPC(1) line 616, col 5 to line 640, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<1, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1001>>, <<1201, -1>>>>
+/\ dups = 1
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 1
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<3, 3>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
+
+State 13: <ConsumeBundle(1) line 309, col 5 to line 323, col 9 of module ConservationFieldProtocol>
+/\ epoch = <<0, 0>>
+/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
+/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
+/\ refund_seq = <<1, 0>>
+/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ obs_stamp = <<<<-1, 1001>>, <<1201, -1>>>>
+/\ dups = 1
+/\ InFlight = {}
+/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
+/\ refunds = 1
+/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
+/\ drops = 0
+/\ dem = <<2, 0>>
+/\ oracle_dispensed = <<<<4, 4>>, <<0, 0>>>>
+/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
+/\ last_echo_dem = <<<<0, 0>>, <<0, 0>>>>
+/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
+/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
+/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
+/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
+/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
+/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
+/\ crashes = 0
+/\ loss_repair_budget = <<0, 0>>
+/\ healing = <<FALSE, FALSE>>
+/\ wal_consumed = <<<<2, 2>>, <<0, 0>>>>
+
+8935 states generated, 4362 distinct states found, 1511 states left on queue.
+The depth of the complete state graph search is 13.
+Finished in 00s at (2026-12-21 19:30:53)
+[TLC2 4/4] Exit Code: 12
+
+=========================================================================
+Standalone Zero-Dependency 2D Protocol Safety + Tarjan-SCC Liveness +
+Discrete-Lyapunov Verifier (Python 3.9+ stdlib only)
+=========================================================================
+
+[1] ConservationFieldProtocol.cfg: PASS (0 safety/action/Lyapunov/liveness errors)
+    State graph : distinct=168895 (TLC2=168895) | generated=425213 (TLC2=425213) | depth=35 (TLC2=35) | exact_TLC2_match=True | elapsed=4.44s
+    Safety/WAL  : safety_violations=[] | deadlocks=0 | MonotoneLedger_violations=0
+    Lyapunov Phi: Phi_init=2260000 Phi_range=[545000, 2260000] | progress_edges=373713 post_fault_edges=208563 | dPhi_range=[-500000, -1] | violations=0
+    Tarjan SCC  : total_sccs=168895 nontrivial_sccs=0 max_scc_size=1 | EventualDepletion=True | EventualQuiescence=True
+    Non-vacuity : min_Avail=-2 neg_debt_states=15077 healing_states=28274 same_link_2pkt_states=30666 crossed_2pkt_states=33636 ooo_stale_deliveries=48459 heal_completions=14761 quiescent_goals=185
+    Action fires: RecordDemand=24760, ConsumeBundle=30736, CausalTransfer=5062, CoalesceTransfer=5623, TimeoutRetransmit=7586, EmitEcho=91667, Deliver=208279, DropPacket=10868, DeliverDuplicate=10868, CrashReboot=17888, ClientRefund=6296, RetryRefundRPC=5394, QuiescentIdle=185
+
+[2] ConservationFieldProtocol_NoCoalesce.cfg: CAUGHT EXPECTED 2D SPLIT DEADLOCK/STARVATION | distinct=546 generated=906 deadlock_trace_depth=11 elapsed=0.009s
+  Minimal 2D [1,0]+[0,1] Deadlock/Starvation Counterexample Trace (length=11 states):
+    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=2260000
+    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1760004
+    State  3 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[2,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1260004
+    State  4 <RecordDemand(2)>: Avail=[[2, 1],[0, 1]] dem=[2,1] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=760008
+    State  5 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=660008
+    State  6 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=660007
+    State  7 <Deliver(1->2,s=[0,0],st=1201)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=660006
+    State  8 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=660003
+    State  9 <Deliver(2->1,s=[0,0],st=1100)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=660002
+    State 10 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=660001
+    State 11 <Deliver(1->2,s=[0,0],st=1201)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=660000
+
+[3] ConservationFieldProtocol_PingPong.cfg: CAUGHT EXPECTED BUCHI LIVELOCK LASSO (SafetyInv=PASS, Liveness=VIOLATED)
+    State graph : distinct=4621 (TLC2=4621) | generated=9588 (TLC2=9588) | depth=33 (TLC2=33) | exact_TLC2_match=True | elapsed=0.118s
+    Tarjan Buchi: safety_violations=[] | nontrivial_sccs=2 max_scc_size=45 | EventualQuiescence=False | EventualDepletion=False
+  Buchi Lasso Stem to Cycle Anchor (length=11 states):
+    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=2260000
+    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1760004
+    State  3 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[2,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1260004
+    State  4 <RecordDemand(2)>: Avail=[[2, 1],[0, 1]] dem=[2,1] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=760008
+    State  5 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=660008
+    State  6 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=660007
+    State  7 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=660006
+    State  8 <Deliver(1->2,s=[0,0],st=1201)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=660005
+    State  9 <CoalesceTransfer(2,1,2)>: Avail=[[1, 0],[0, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=655056
+    State 10 <Deliver(2->1,s=[0,0],st=1100)>: Avail=[[1, 0],[0, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=655055
+    State 11 <CoalesceTransfer(1,2,1)>: Avail=[[0, 0],[0, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,1]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=650106
+  Buchi Fair Livelock Cycle (17 steps closing back to Anchor):
+    Cycle + 1 <Deliver(1->2,s=[1,0],st=1202)>: Avail=[[0, 0],[1, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,1]] rv=[[0,0],[1,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=650055
+    Cycle + 2 <EmitEcho(2,1)>: Avail=[[0, 0],[1, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,1]] rv=[[0,0],[1,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=650054
+    Cycle + 3 <Deliver(2->1,s=[0,1],st=1101)>: Avail=[[0, 1],[1, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,1]] rv=[[0,1],[1,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=650003
+    Cycle + 4 <EmitEcho(1,2)>: Avail=[[0, 1],[1, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,1]] rv=[[0,1],[1,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=650002
+    Cycle + 5 <Deliver(1->2,s=[1,0],st=1203)>: Avail=[[0, 1],[1, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,1]] rv=[[0,1],[1,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=650001
+    Cycle + 6 <CoalesceTransfer(2,1,1)>: Avail=[[0, 1],[0, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[1,1]] rv=[[0,1],[1,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=645054
+    Cycle + 7 <Deliver(2->1,s=[0,1],st=1102)>: Avail=[[0, 1],[0, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[1,1]] rv=[[0,1],[1,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=645053
+    Cycle + 8 <CoalesceTransfer(1,2,2)>: Avail=[[0, 0],[0, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,1],[1,1]] rv=[[0,1],[1,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=640106
+    Cycle + 9 <Deliver(1->2,s=[1,1],st=1204)>: Avail=[[0, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,1],[1,1]] rv=[[0,1],[1,1]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=640055
+    Cycle +10 <EmitEcho(2,1)>: Avail=[[0, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,1],[1,1]] rv=[[0,1],[1,1]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=640054
+    Cycle +11 <Deliver(2->1,s=[1,1],st=1103)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,1],[1,1]] rv=[[1,1],[1,1]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=640003
+    Cycle +12 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,1],[1,1]] rv=[[1,1],[1,1]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=640002
+    Cycle +13 <Deliver(1->2,s=[1,1],st=1205)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,1],[1,1]] rv=[[1,1],[1,1]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=640001
+    Cycle +14 <Deliver(2->1,s=[1,1],st=1104)>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,1],[1,1]] rv=[[1,1],[1,1]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=640000
+    Cycle +15 <RecyclePingPongWindow>: Avail=[[1, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=660000
+    Cycle +16 <CoalesceTransfer(1,2,1)>: Avail=[[0, 0],[0, 1]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=655053
+    Cycle +17 <CoalesceTransfer(2,1,2)>: Avail=[[0, 0],[0, 0]] dem=[2,1] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[1,0],[0,1]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=2 faults=[0, 0, 0, 0] Phi=650106 [CLOSES BUCHI LASSO -> Anchor]
+
+[4] ConservationFieldProtocol_NaiveRefund.cfg: cfg_violated=['NoOversell'] distinct=4362 generated=8935 trace_depth=13 MonotoneLedger_regressions_seen=492 elapsed=0.074s
+  Minimal ABA Refund-Retry Oversell Counterexample Trace (length=13 states):
+    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=2260000
+    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1760004
+    State  3 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[2,0] wc=[[0,0],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1260004
+    State  4 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[2,0] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1160004
+    State  5 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2,0] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=1160003
+    State  6 <Deliver(1->2,s=[0,0],st=1201)>: Avail=[[1, 0],[0, 1]] dem=[2,0] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,0]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1160002
+    State  7 <CausalTransfer(2,1,2)>: Avail=[[1, 0],[0, 0]] dem=[2,0] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,0],[0,0]] heal=[0,0] inFlight=1 faults=[0, 0, 0, 0] Phi=1155053
+    State  8 <Deliver(2->1,s=[0,1],st=1001)>: Avail=[[1, 1],[0, 0]] dem=[2,0] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,1],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1155002
+    State  9 <ConsumeBundle(1)>: Avail=[[0, 0],[0, 0]] dem=[2,0] wc=[[2,2],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,1],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 0] Phi=1055006
+    State 10 <ClientRefund(1)>: Avail=[[1, 1],[0, 0]] dem=[2,0] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,1],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 1] Phi=1155006 [violates: MonotoneWAL]
+    State 11 <ConsumeBundle(1)>: Avail=[[0, 0],[0, 0]] dem=[2,0] wc=[[2,2],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,1],[0,0]] heal=[0,0] inFlight=0 faults=[0, 0, 0, 1] Phi=1055006
+    State 12 <RetryRefundRPC(1)>: Avail=[[1, 1],[0, 0]] dem=[2,0] wc=[[1,1],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,1],[0,0]] heal=[0,0] inFlight=0 faults=[0, 1, 0, 1] Phi=1155006 [violates: ExactMassConservation,MonotoneWAL]
+    State 13 <ConsumeBundle(1)>: Avail=[[0, 0],[0, 0]] dem=[2,0] wc=[[2,2],[0,0]] wr=[[0,0],[0,0]] ws=[[0,0],[0,1]] rv=[[0,1],[0,0]] heal=[0,0] inFlight=0 faults=[0, 1, 0, 1] Phi=1055006 [violates: NoOversell,ExactMassConservation]
+    Result      : CAUGHT EXPECTED NoOversell + MonotoneWAL ABA VIOLATION (violated_along_trace=['MonotoneWAL', 'ExactMassConservation', 'NoOversell'])
+
+-------------------------------------------------------------------------
+ALL 4 PROTOCOL CONFIGS VERIFIED SUCCESSFULLY in 4.65s (100% digit-for-digit agreement with official Java TLC2 + Tarjan-SCC Buchi + Lyapunov proof).
+[Python Verifier] Exit Code: 0

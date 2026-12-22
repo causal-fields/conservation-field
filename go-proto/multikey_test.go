@@ -1,0 +1,602 @@
+package field
+
+import (
+	"container/heap"
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+)
+
+// mkProxy is a ledger-less loopback fault injector: asymmetric latency,
+// random jitter, drops and duplicates. It re-validates every node-originated
+// datagram with ValidateMultiKeyZeroTimeFrame.
+type mkProxyStats struct {
+	Captured, ZeroTimeOK, Bad, Dropped, Duplicated, Forwarded, Bytes, Empty, MaxSize int
+}
+type mkDelayed struct {
+	due time.Time
+	b   []byte
+	to  int
+}
+type mkQueue []mkDelayed
+
+func (q mkQueue) Len() int           { return len(q) }
+func (q mkQueue) Less(i, j int) bool { return q[i].due.Before(q[j].due) }
+func (q mkQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *mkQueue) Push(x any)        { *q = append(*q, x.(mkDelayed)) }
+func (q *mkQueue) Pop() any          { o := *q; x := o[len(o)-1]; *q = o[:len(o)-1]; return x }
+
+type mkProxy struct {
+	conn    *net.UDPConn
+	n, keys int
+	addrs   []*net.UDPAddr
+	mu      sync.Mutex
+	rng     *rand.Rand
+	queue   mkQueue
+	wake    chan struct{}
+	stats   mkProxyStats
+	wg      sync.WaitGroup
+	done    chan struct{}
+}
+
+func newMKProxy(t *testing.T, n, keys int, seed uint64) *mkProxy {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(t, err)
+	conn.SetReadBuffer(8 << 20)
+	conn.SetWriteBuffer(8 << 20)
+	p := &mkProxy{conn: conn, n: n, keys: keys, addrs: make([]*net.UDPAddr, n), rng: rand.New(rand.NewPCG(seed, 0x5eed)), wake: make(chan struct{}, 1), done: make(chan struct{})}
+	p.wg.Go(p.readLoop)
+	p.wg.Go(p.sendLoop)
+	t.Cleanup(func() { close(p.done); conn.Close(); p.wg.Wait() })
+	return p
+}
+func (p *mkProxy) snapshot() mkProxyStats { p.mu.Lock(); defer p.mu.Unlock(); return p.stats }
+func (p *mkProxy) readLoop() {
+	buf := make([]byte, 65536)
+	for {
+		size, src, err := p.conn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		raw := slices.Clone(buf[:size])
+		f, err := ValidateMultiKeyZeroTimeFrame(raw, p.n, p.keys)
+		p.mu.Lock()
+		p.stats.Captured++
+		p.stats.MaxSize = max(p.stats.MaxSize, size)
+		if err != nil || p.addrs[f.From] == nil || p.addrs[f.From].Port != src.Port {
+			p.stats.Bad++
+			p.mu.Unlock()
+			continue
+		}
+		p.stats.ZeroTimeOK++
+		p.stats.Bytes += size
+		if len(f.Deltas) == 0 {
+			p.stats.Empty++
+		}
+		if p.rng.IntN(100) < 4 {
+			p.stats.Dropped++
+			p.mu.Unlock()
+			continue
+		}
+		delay := 4 * time.Millisecond // asymmetric: high -> low ID is slower
+		if f.From < f.To {
+			delay = time.Millisecond
+		}
+		delay += time.Duration(p.rng.IntN(3000)) * time.Microsecond
+		now := time.Now()
+		heap.Push(&p.queue, mkDelayed{now.Add(delay), raw, int(f.To)})
+		if p.rng.IntN(100) < 2 {
+			p.stats.Duplicated++
+			heap.Push(&p.queue, mkDelayed{now.Add(delay + 2*time.Millisecond), raw, int(f.To)})
+		}
+		p.mu.Unlock()
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+func (p *mkProxy) sendLoop() {
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for {
+		p.mu.Lock()
+		var ready []mkDelayed
+		now := time.Now()
+		for len(p.queue) > 0 && !p.queue[0].due.After(now) {
+			ready = append(ready, heap.Pop(&p.queue).(mkDelayed))
+		}
+		next := time.Hour
+		if len(p.queue) > 0 {
+			next = p.queue[0].due.Sub(now)
+		}
+		p.mu.Unlock()
+		for _, d := range ready {
+			p.mu.Lock()
+			to := p.addrs[d.to]
+			p.mu.Unlock()
+			if _, err := p.conn.WriteToUDP(d.b, to); err == nil {
+				p.mu.Lock()
+				p.stats.Forwarded++
+				p.mu.Unlock()
+			}
+		}
+		timer.Reset(next)
+		select {
+		case <-p.done:
+			return
+		case <-p.wake:
+		case <-timer.C:
+		}
+	}
+}
+
+type mkFabric struct {
+	t      *testing.T
+	proxy  *mkProxy
+	nodes  []*MultiNode
+	cfgs   []MKConfig
+	conns  []*net.UDPConn
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func newMKFabric(t *testing.T, cfgs []MKConfig, seed uint64) *mkFabric {
+	f := &mkFabric{t: t, cfgs: cfgs, proxy: newMKProxy(t, len(cfgs), cfgs[0].Keys, seed)}
+	for i, c := range cfgs {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		conn.SetReadBuffer(8 << 20)
+		conn.SetWriteBuffer(8 << 20)
+		f.conns = append(f.conns, conn)
+		f.proxy.mu.Lock()
+		f.proxy.addrs[i] = conn.LocalAddr().(*net.UDPAddr)
+		f.proxy.mu.Unlock()
+		c.Bootstrap = true
+		n, err := OpenMulti(c)
+		check(t, err)
+		f.nodes = append(f.nodes, n)
+	}
+	t.Cleanup(f.stop)
+	return f
+}
+func (f *mkFabric) run(tick time.Duration) {
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancel = cancel
+	route := f.proxy.conn.LocalAddr().(*net.UDPAddr)
+	for i, n := range f.nodes {
+		f.wg.Go(func() {
+			if err := n.RunUDP(ctx, f.conns[i], route, tick); err != nil && !errors.Is(err, net.ErrClosed) {
+				f.t.Errorf("node %d RunUDP: %v", i, err)
+			}
+		})
+	}
+}
+
+// halt stops every RunUDP loop but keeps the nodes open.
+func (f *mkFabric) halt() {
+	if f.cancel != nil {
+		f.cancel()
+		f.wg.Wait()
+		f.cancel = nil
+	}
+}
+func (f *mkFabric) stop() {
+	f.halt()
+	for _, c := range f.conns {
+		c.Close()
+	}
+	for _, n := range f.nodes {
+		n.Close()
+	}
+}
+func (f *mkFabric) snaps() []MKState {
+	out := make([]MKState, len(f.nodes))
+	for i, n := range f.nodes {
+		s, err := n.Snapshot()
+		check(f.t, err)
+		out[i] = s
+	}
+	return out
+}
+
+// inflight is the sum over every directed (edge, key) of sent minus received.
+func inflight(s []MKState) int64 {
+	var total int64
+	for i := range s {
+		for j := range s {
+			if i == j {
+				continue
+			}
+			for k := range s[i].Sent[j] {
+				total += s[i].Sent[j][k] - s[j].Recv[i][k]
+			}
+		}
+	}
+	return total
+}
+func waitMK(t *testing.T, f *mkFabric, timeout time.Duration, what string, cond func([]MKState) bool) ([]MKState, time.Duration) {
+	t.Helper()
+	begin := time.Now()
+	for {
+		s := f.snaps()
+		if cond(s) {
+			return s, time.Since(begin)
+		}
+		if time.Since(begin) > timeout {
+			t.Fatalf("timeout waiting for %s: inflight=%d backlog=%v", what, inflight(s), func() (b []int) {
+				for _, x := range s {
+					b = append(b, x.Backlog)
+				}
+				return
+			}())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// checkMass asserts per-key conservation and returns the net consumed units.
+func checkMass(t *testing.T, s []MKState, cfgs []MKConfig) []int64 {
+	t.Helper()
+	keys := cfgs[0].Keys
+	net := make([]int64, keys)
+	for k := range keys {
+		var initial, held int64
+		for i := range s {
+			initial += cfgs[i].Initial[k]
+			held += s[i].Avail[k]
+			net[k] += s[i].Consumed[k] - s[i].Returned[k]
+			if s[i].Avail[k] < 0 {
+				t.Fatalf("negative availability node %d key %d", i, k)
+			}
+		}
+		var flight int64
+		for i := range s {
+			for j := range s {
+				if i != j {
+					flight += s[i].Sent[j][k] - s[j].Recv[i][k]
+				}
+			}
+		}
+		if flight < 0 || held+net[k]+flight != initial || net[k] > initial {
+			t.Fatalf("key %d: initial=%d held=%d net_consumed=%d in_flight=%d", k, initial, held, net[k], flight)
+		}
+	}
+	return net
+}
+func auditMK(t *testing.T, f *mkFabric, final []MKState) {
+	t.Helper()
+	f.stop()
+	for i, c := range f.cfgs {
+		l, err := AuditMultiWAL(c)
+		check(t, err)
+		if !slices.Equal(l.Consumed, final[i].Consumed) || !slices.Equal(l.Returned, final[i].Returned) || len(l.Orders) != len(final[i].Orders) || l.Epoch != 1 {
+			t.Fatalf("node %d WAL replay mismatch", i)
+		}
+		for j := range c.N {
+			if !slices.Equal(l.Sent[j], final[i].Sent[j]) || !slices.Equal(l.Recv[j], final[i].Recv[j]) {
+				t.Fatalf("node %d edge %d WAL replay mismatch", i, j)
+			}
+		}
+	}
+	// Restart one node from disk: epoch advances, every counter survives.
+	c := f.cfgs[0]
+	n, err := OpenMulti(c)
+	check(t, err)
+	s, err := n.Snapshot()
+	check(t, err)
+	check(t, n.Close())
+	if s.Epoch != 2 || !slices.Equal(s.Avail, final[0].Avail) || !slices.Equal(s.Consumed, final[0].Consumed) || !slices.Equal(s.Returned, final[0].Returned) {
+		t.Fatal("restart lost state")
+	}
+}
+
+func TestMultiKeyZeroTimeWire(t *testing.T) {
+	for _, typ := range []reflect.Type{reflect.TypeFor[KeyDelta](), reflect.TypeFor[MultiKeyFrame]()} {
+		for f := range typ.Fields() {
+			switch f.Type.Kind() {
+			case reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Int32:
+			case reflect.Slice:
+				if f.Type.Elem() != reflect.TypeFor[KeyDelta]() {
+					t.Fatal(f)
+				}
+			default:
+				t.Fatalf("non-integer wire field %s %s", typ.Name(), f.Name)
+			}
+		}
+	}
+	full := MultiKeyFrame{From: 1, To: 2, Epoch: 1, Q: 9}
+	for k := range MKMaxDeltas {
+		full.Deltas = append(full.Deltas, KeyDelta{KeyID: uint32(3 * k), Sent: 5, Recv: 2, Ack: 1, Avail: 7, Dem: 3})
+	}
+	b, err := full.MarshalBinary()
+	check(t, err)
+	if len(b) > MKMaxDatagram {
+		t.Fatal(len(b))
+	}
+	got, err := ValidateMultiKeyZeroTimeFrame(b, 3, 1000)
+	check(t, err)
+	if !reflect.DeepEqual(got, full) {
+		t.Fatal("round trip")
+	}
+	unsorted := slices.Clone(b)
+	copy(unsorted[mkHeaderSize:], b[mkHeaderSize+mkDeltaSize:mkHeaderSize+mkDeltaSize+4])
+	negative := slices.Clone(b)
+	negative[mkHeaderSize+16] = 0x80
+	for name, bad := range map[string][]byte{"trailing": append(slices.Clone(b), 0), "short": b[:len(b)-1], "magic": append([]byte("TS"), b[2:]...), "unsorted": unsorted, "negative": negative, "keyrange": b} {
+		keys := 1000
+		if name == "keyrange" {
+			keys = 3
+		}
+		if _, err := ValidateMultiKeyZeroTimeFrame(bad, 3, keys); err == nil {
+			t.Fatal("accepted", name)
+		}
+	}
+	over := full
+	over.Deltas = append(slices.Clone(full.Deltas), KeyDelta{KeyID: 9999})
+	if _, err := over.MarshalBinary(); err == nil {
+		t.Fatal("frame above MTU budget accepted")
+	}
+	t.Logf("header=%dB delta=%dB max_deltas/frame=%d max_frame=%dB <= %dB, fields all integer, canonical re-encode enforced", mkHeaderSize, mkDeltaSize, MKMaxDeltas, len(b), MKMaxDatagram)
+}
+
+type mkFabricResult struct {
+	name                                         string
+	datagrams, bytes, keepalives, deltas, frames int64
+	sendErrors                                   int64
+	proxy                                        mkProxyStats
+	drain                                        time.Duration
+	syncs                                        int64
+}
+
+func runSKUFabric(t *testing.T, perKey bool) mkFabricResult {
+	const nodes, keys, perSKU = 3, 1000, 6
+	cfgs := make([]MKConfig, nodes)
+	for i := range cfgs {
+		cfgs[i] = MKConfig{ID: i, N: nodes, Keys: keys, Initial: make([]int64, keys), Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, PerKeyPlanes: perKey}
+		for k := range keys {
+			if k%nodes == i {
+				cfgs[i].Initial[k] = perSKU
+			}
+		}
+	}
+	f := newMKFabric(t, cfgs, 42)
+	// Each SKU is stocked on one home node; each node receives 2 of the 6 orders.
+	orders := make([][]GroupOrder, nodes)
+	for k := range keys {
+		for r := range perSKU {
+			orders[r%nodes] = append(orders[r%nodes], GroupOrder{int64(k*perSKU + r + 1), []Leg{{uint32(k), 1}}})
+		}
+	}
+	local := 0
+	for i, n := range f.nodes {
+		filled, err := n.SubmitGroups(orders[i])
+		check(t, err)
+		local += filled
+	}
+	f.run(3 * time.Millisecond)
+	_, drain := waitMK(t, f, 60*time.Second, "1000-SKU drain", func(s []MKState) bool {
+		for _, x := range s {
+			if x.Backlog != 0 {
+				return false
+			}
+		}
+		return inflight(s) == 0
+	})
+	f.halt() // freeze emitters so engine and wire counters are read at one cut
+	final := f.snaps()
+	r := mkFabricResult{drain: drain, proxy: f.proxy.snapshot()}
+	for i, n := range f.nodes {
+		r.datagrams += n.Wire.Datagrams.Load()
+		r.bytes += n.Wire.Bytes.Load()
+		r.sendErrors += n.Wire.SendErrors.Load()
+		r.keepalives += final[i].Stats.Keepalives
+		r.deltas += final[i].Stats.Deltas
+		r.frames += final[i].Stats.Frames
+		r.syncs += final[i].Syncs
+	}
+	// Oversell probes: every SKU is exhausted everywhere.
+	for i, n := range f.nodes {
+		for k := 0; k < keys; k += 7 {
+			if err := n.ConsumeGroup(int64(1e9+i*keys+k), []Leg{{uint32(k), 1}}); !errors.Is(err, ErrQuota) {
+				t.Fatalf("oversell probe node %d key %d: %v", i, k, err)
+			}
+		}
+	}
+	net := checkMass(t, final, cfgs)
+	filled := 0
+	for _, x := range final {
+		filled += len(x.Orders)
+	}
+	for k := range keys {
+		if net[k] != perSKU {
+			t.Fatalf("key %d net consumed %d", k, net[k])
+		}
+	}
+	if filled != keys*perSKU || r.proxy.Bad != 0 || r.proxy.ZeroTimeOK != r.proxy.Captured {
+		t.Fatalf("filled=%d proxy=%+v", filled, r.proxy)
+	}
+	var granted int64
+	for _, x := range final {
+		granted += x.Stats.GrantedUnits
+	}
+	auditMK(t, f, final)
+	t.Logf("perKey=%v local_fills=%d remote_fills=%d units_moved=%d orders=%d/%d oversell=0 leak=0 in_flight=0 WAL_replay=exact", perKey, local, filled-local, granted, filled, keys*perSKU)
+	return r
+}
+
+func TestMultiKey1000SKUSharedFabric(t *testing.T) {
+	shared := runSKUFabric(t, false)
+	shared.name = "Shared fabric (1 plane)"
+	perKey := runSKUFabric(t, true)
+	perKey.name = "Per-key planes (1000)"
+	t.Log("3 nodes, 1000 SKUs x 6 units, 6000 single-unit orders, loopback UDP via fault proxy: 4% drop, 2% dup, 1ms/4ms asymmetric latency + 0-3ms jitter, F_FULLFSYNC group-commit WAL")
+	t.Log("fabric                   datagrams  payload KiB  +IPv4/UDP KiB  keepalives  deltas  deltas/frame  max B  drain ms  WAL flushes  ZeroTimeOK/captured  dropped  dup  send_err")
+	for _, r := range []mkFabricResult{shared, perKey} {
+		t.Logf("%-24s %9d %12.1f %14.1f %11d %7d %13.2f %6d %9.0f %12d %10d/%-9d %7d %4d %9d", r.name, r.datagrams, float64(r.bytes)/1024, float64(r.bytes+28*r.datagrams)/1024, r.keepalives, r.deltas, float64(r.deltas)/float64(r.frames), r.proxy.MaxSize, r.drain.Seconds()*1000, r.syncs, r.proxy.ZeroTimeOK, r.proxy.Captured, r.proxy.Dropped, r.proxy.Duplicated, r.sendErrors)
+	}
+	t.Logf("control-plane reduction: datagrams %.1fx, payload bytes %.1fx, on-wire bytes incl. 28B IPv4+UDP %.1fx; excluding keepalives: datagrams %.1fx",
+		float64(perKey.datagrams)/float64(shared.datagrams), float64(perKey.bytes)/float64(shared.bytes), float64(perKey.bytes+28*perKey.datagrams)/float64(shared.bytes+28*shared.datagrams),
+		float64(perKey.datagrams-perKey.keepalives)/float64(shared.datagrams-shared.keepalives))
+	if perKey.datagrams <= 10*shared.datagrams {
+		t.Fatal("shared fabric did not cut datagrams by 10x")
+	}
+}
+
+// bundleStats counts complete bundles and the units stranded in partial ones.
+func bundleStats(s []MKState, owner []int, legsOf func(b int) []int64) (complete, partial, stranded int) {
+	for b := range owner {
+		got := 0
+		for _, id := range legsOf(b) {
+			if s[owner[b]].Orders[id] != nil {
+				got++
+			}
+		}
+		switch {
+		case got == 4:
+			complete++
+		case got > 0:
+			partial++
+			stranded += got
+		}
+	}
+	return
+}
+
+func TestCoupledVectorGroupsDualMonotone(t *testing.T) {
+	const keys = 4
+	bundle := []Leg{{0, 1}, {1, 1}, {2, 1}, {3, 1}}
+	initial := [][]int64{{20, 0, 20, 0}, {0, 20, 0, 20}}
+	demand := []int{20, 8} // bundles requested at node 0 and node 1
+	mk := func(yield bool) []MKConfig {
+		var cfgs []MKConfig
+		for i := range 2 {
+			cfgs = append(cfgs, MKConfig{ID: i, N: 2, Keys: keys, Initial: slices.Clone(initial[i]), Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, Yield: yield})
+		}
+		return cfgs
+	}
+	bundleID := func(node, b int) int64 { return int64(100*(node+1) + b) }
+	var owner []int
+	var ids [][2]int
+	for i, d := range demand {
+		for b := range d {
+			owner = append(owner, i)
+			ids = append(ids, [2]int{i, b})
+		}
+	}
+	settled := func(s []MKState) bool { return inflight(s) == 0 }
+
+	// A. Independent per-key legs: each leg is its own single-key order.
+	cfgs := mk(false)
+	f := newMKFabric(t, cfgs, 7)
+	for i, n := range f.nodes {
+		var orders []GroupOrder
+		for b := range demand[i] {
+			for l, g := range bundle {
+				orders = append(orders, GroupOrder{bundleID(i, b)*10 + int64(l), []Leg{g}})
+			}
+		}
+		_, err := n.SubmitGroups(orders)
+		check(t, err)
+	}
+	f.run(3 * time.Millisecond)
+	waitMK(t, f, 20*time.Second, "independent grants", func(s []MKState) bool { return settled(s) && s[0].Stats.Fills+s[1].Stats.Fills >= 12*2 })
+	time.Sleep(300 * time.Millisecond) // let any further grants (there are none) arrive
+	indep, _ := waitMK(t, f, 5*time.Second, "independent settle", settled)
+	legIDs := func(b int) []int64 {
+		var out []int64
+		for l := range bundle {
+			out = append(out, bundleID(ids[b][0], ids[b][1])*10+int64(l))
+		}
+		return out
+	}
+	ic, ip, is := bundleStats(indep, owner, legIDs)
+	checkMass(t, indep, cfgs)
+	pi := f.proxy.snapshot()
+	auditMK(t, f, indep)
+	t.Logf("Independent per-key legs: complete_bundles=%d/28 partial_bundles=%d stranded_units_in_partial_holds=%d backlog_legs=%d+%d ZeroTimeOK=%d/%d dropped=%d oversell=0", ic, ip, is, indep[0].Backlog, indep[1].Backlog, pi.ZeroTimeOK, pi.Captured, pi.Dropped)
+
+	// B. Coupled vector groups with dual-monotone release.
+	cfgs = mk(true)
+	f = newMKFabric(t, cfgs, 11)
+	for i, n := range f.nodes {
+		var orders []GroupOrder
+		for b := range demand[i] {
+			orders = append(orders, GroupOrder{bundleID(i, b), bundle})
+		}
+		filled, err := n.SubmitGroups(orders)
+		check(t, err)
+		if filled != 0 {
+			t.Fatal("complementary stranded node filled locally")
+		}
+	}
+	f.run(3 * time.Millisecond)
+	s, d1 := waitMK(t, f, 20*time.Second, "coupled coalescence", func(s []MKState) bool { return len(s[0].Orders) == 20 && settled(s) })
+	if len(s[1].Orders) != 0 || s[1].Backlog != 8 {
+		t.Fatal("phase A", len(s[1].Orders), s[1].Backlog)
+	}
+	t.Logf("Coupled phase A: node0 [20,0,20,0] + node1 [0,20,0,20] -> node0 filled 20/20 full 4-leg bundles in %.0f ms, node1 backlog 8 (stock exhausted), stranded=0", d1.Seconds()*1000)
+
+	// Mid-run refunds at node 0 flow to node 1's backlog over UDP.
+	for b := range 8 {
+		check(t, f.nodes[0].ReleaseGroup(bundleID(0, b)))
+		check(t, f.nodes[0].ReleaseGroup(bundleID(0, b))) // idempotent
+	}
+	if err := f.nodes[0].ReleaseGroup(999); !errors.Is(err, ErrOrder) {
+		t.Fatal("released unknown order")
+	}
+	s, d2 := waitMK(t, f, 20*time.Second, "refund recirculation", func(s []MKState) bool { return len(s[1].Orders) == 8 && settled(s) })
+	t.Logf("Coupled phase B: node0 ReleaseGroup x8 (Returned 0->8 per key) -> node1 filled 8/8 bundles in %.0f ms", d2.Seconds()*1000)
+
+	// Reverse circulation: node1 refunds 3, node0 books 3 new bundles.
+	for b := range 3 {
+		check(t, f.nodes[1].ReleaseGroup(bundleID(1, b)))
+	}
+	var again []GroupOrder
+	for b := 20; b < 23; b++ {
+		again = append(again, GroupOrder{bundleID(0, b), bundle})
+	}
+	_, err := f.nodes[0].SubmitGroups(again)
+	check(t, err)
+	s, d3 := waitMK(t, f, 20*time.Second, "reverse circulation", func(s []MKState) bool { return len(s[0].Orders) == 23 && s[0].Backlog == 0 && settled(s) })
+	t.Logf("Coupled phase C: node1 ReleaseGroup x3 + node0 3 new bundles -> filled in %.0f ms", d3.Seconds()*1000)
+
+	for i, n := range f.nodes {
+		if err := n.ConsumeGroup(int64(9000+i), bundle); !errors.Is(err, ErrQuota) {
+			t.Fatalf("oversell probe node %d: %v", i, err)
+		}
+	}
+	net := checkMass(t, s, cfgs)
+	for k := range keys {
+		if net[k] != 20 || s[0].Avail[k] != 0 || s[1].Avail[k] != 0 {
+			t.Fatal("final", k, net[k])
+		}
+	}
+	if s[0].Consumed[0] != 23 || s[0].Returned[0] != 8 || s[1].Consumed[0] != 8 || s[1].Returned[0] != 3 || len(s[0].Orders[bundleID(0, 0)]) != 4 {
+		t.Fatal("dual-monotone counters", s[0].Consumed, s[0].Returned, s[1].Consumed, s[1].Returned)
+	}
+	pc := f.proxy.snapshot()
+	var moved int64
+	for _, x := range s {
+		moved += x.Stats.GrantedUnits
+	}
+	auditMK(t, f, s)
+	l, err := AuditMultiWAL(cfgs[0])
+	check(t, err)
+	if len(l.Orders[bundleID(0, 0)]) != 4 || !l.Released[bundleID(0, 0)] {
+		t.Fatal("bundle is not one WAL record")
+	}
+	t.Logf("Coupled vector groups: complete_bundles live=%d (node0 15 + node1 5) == stock 20 per key, consumed=[%d,%d] returned=[%d,%d] per key, units_moved=%d, net_consumed=%v, avail=0, in_flight=0, oversell=0, leak=0, ZeroTimeOK=%d/%d dropped=%d dup=%d, WAL replay + restart exact",
+		len(s[0].Orders)-len(s[0].Released)+len(s[1].Orders)-len(s[1].Released), s[0].Consumed[0], s[1].Consumed[0], s[0].Returned[0], s[1].Returned[0], moved, net, pc.ZeroTimeOK, pc.Captured, pc.Dropped, pc.Duplicated)
+	if ic >= 20 || is == 0 || pc.Bad != 0 || pi.Bad != 0 {
+		t.Fatal(fmt.Sprintf("independent=%d stranded=%d", ic, is))
+	}
+	t.Logf("verdict: independent per-key strands %d units in %d partial bundles (%d complete); coupled vector coalescence completes 20/20 (max possible) with 0 stranded", is, ip, ic)
+}

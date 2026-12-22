@@ -21,6 +21,7 @@ type Config struct {
 	Initial   int64
 	Dir       string
 	Mode      SyncMode
+	Barrier   BarrierMode // zero value: F_FULLFSYNC on darwin, os.File.Sync elsewhere
 	Authority ed25519.PublicKey
 	Bootstrap bool // Explicit first issuance only. Restart fails closed on disk loss.
 }
@@ -54,8 +55,13 @@ type Node struct {
 	closeErr     error
 }
 
+// OpenWithSyncMode opens a node whose WAL flushes with the given barrier.
+func OpenWithSyncMode(c Config, barrier BarrierMode) (*Node, error) {
+	c.Barrier = barrier
+	return Open(c)
+}
 func Open(c Config) (*Node, error) {
-	if c.ID < 0 || c.ID >= c.N || c.N > 65535 || c.Initial < 0 || c.Dir == "" || (c.Mode != ModeGroupCommit && c.Mode != ModePerOpSync) {
+	if c.ID < 0 || c.ID >= c.N || c.N > 65535 || c.Initial < 0 || c.Dir == "" || (c.Mode != ModeGroupCommit && c.Mode != ModePerOpSync) || !c.Barrier.valid() {
 		return nil, errors.New("invalid node config")
 	}
 	w, l, err := openWAL(c, newLedger(c.ID, c.N, c.Initial))
