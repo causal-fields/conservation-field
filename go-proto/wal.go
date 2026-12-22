@@ -47,6 +47,8 @@ func syncFile(f *os.File, m BarrierMode) error {
 }
 
 // Fixed width frames. The CRC covers the tag as well as every payload word.
+// Every synced batch ends with a RecordCommit trailer; replay applies a batch
+// only after its trailer verifies, so a torn group commit vanishes whole.
 const (
 	RecordEpoch      int64 = iota + 1
 	RecordConsume          // order, delta, cumulative consumption
@@ -57,6 +59,7 @@ const (
 	RecordSeal
 	RecordCompensate // dead, order, units
 	RecordSettlement // dead, final sales, overlap
+	RecordCommit     // batch trailer: record count, CRC32 of the batch's frames
 )
 
 type record struct{ Kind, A, B, C, D, E, F, G, H int64 }
@@ -80,6 +83,9 @@ type Ledger struct {
 	Sales                    []Sale
 	Contracts                map[int]*Contract
 	Sealed                   bool
+	// Seq counts applied records; signed receipts bind to it.
+	Seq    int64
+	signer *receiptSigner
 }
 
 func newLedger(id, n int, initial int64) Ledger {
@@ -96,6 +102,7 @@ func (l *Ledger) apply(r record) error {
 			return errCorrupt
 		}
 		l.Epoch = r.A
+		l.signer.rotate(uint64(r.A))
 	case RecordConsume:
 		if l.Sealed || r.A <= 0 || r.B <= 0 || r.C <= l.Consumed || r.C != l.Consumed+r.B || l.Orders[r.A] != 0 {
 			return errCorrupt
@@ -103,6 +110,7 @@ func (l *Ledger) apply(r record) error {
 		l.Orders[r.A] = r.B
 		l.Sales = append(l.Sales, Sale{r.A, r.B})
 		l.Consumed = r.C
+		l.signer.sign(ReceiptConsume, 0, uint64(r.A), uint64(r.B), uint64(l.Seq+1))
 	case RecordSent, RecordReceipt:
 		if j < 0 || j >= l.N || j == l.ID || l.Sealed || l.Contracts[j] != nil {
 			return errCorrupt
@@ -121,8 +129,11 @@ func (l *Ledger) apply(r record) error {
 		}
 		l.Sealed = true
 	default:
-		return l.applyContract(r)
+		if err := l.applyContract(r); err != nil {
+			return err
+		}
 	}
+	l.Seq++
 	return nil
 }
 
@@ -133,35 +144,65 @@ func AuditWAL(dir string, id, n int, initial int64) (Ledger, error) {
 		return Ledger{}, err
 	}
 	defer f.Close()
-	return replay(f, newLedger(id, n, initial), false)
+	return replay(f, newLedger(id, n, initial), false, SyncFullFsync)
 }
-func replay(f *os.File, l Ledger, repair bool) (Ledger, error) {
-	var buf [frameSize]byte
-	for offset := int64(0); ; offset += frameSize {
-		_, err := io.ReadFull(f, buf[:])
-		if err == io.EOF {
-			return l, nil
+func decodeFrame(b []byte) (record, bool) {
+	var r record
+	if crc32.ChecksumIEEE(b[:frameSize-4]) != binary.LittleEndian.Uint32(b[frameSize-4:]) {
+		return r, false
+	}
+	for k, p := range []*int64{&r.Kind, &r.A, &r.B, &r.C, &r.D, &r.E, &r.F, &r.G, &r.H} {
+		*p = int64(binary.LittleEndian.Uint64(b[k*8:]))
+	}
+	return r, true
+}
+
+// replay applies committed batches only. A bad frame followed by any valid
+// commit trailer lies inside an acknowledged batch and is corruption. Anything
+// after the last trailer (a partial frame, whole but uncommitted frames, or
+// zeroed sectors) was never acknowledged and is truncated by the owner.
+func replay(f *os.File, l Ledger, repair bool, barrier BarrierMode) (Ledger, error) {
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return l, err
+	}
+	committed, batchStart, off := 0, 0, 0
+	var batch []record
+	for ; off+frameSize <= len(data); off += frameSize {
+		r, ok := decodeFrame(data[off : off+frameSize])
+		if !ok {
+			break
 		}
-		if err == io.ErrUnexpectedEOF && repair {
-			if err = f.Truncate(offset); err != nil {
-				return l, err
+		if r.Kind != RecordCommit {
+			batch = append(batch, r)
+			continue
+		}
+		if r.A != int64(len(batch)) || r.B != int64(crc32.ChecksumIEEE(data[batchStart:off])) {
+			return l, fmt.Errorf("WAL commit at %d: %w", off, errCorrupt)
+		}
+		for _, b := range batch {
+			if err := l.apply(b); err != nil {
+				return l, fmt.Errorf("WAL offset %d: %w", off, err)
 			}
-			return l, f.Sync()
 		}
-		if err != nil {
-			return l, err
-		}
-		if crc32.ChecksumIEEE(buf[:frameSize-4]) != binary.LittleEndian.Uint32(buf[frameSize-4:]) {
-			return l, fmt.Errorf("WAL CRC at %d", offset)
-		}
-		var r record
-		for k, p := range []*int64{&r.Kind, &r.A, &r.B, &r.C, &r.D, &r.E, &r.F, &r.G, &r.H} {
-			*p = int64(binary.LittleEndian.Uint64(buf[k*8:]))
-		}
-		if err = l.apply(r); err != nil {
-			return l, fmt.Errorf("WAL offset %d: %w", offset, err)
+		batch = batch[:0]
+		committed = off + frameSize
+		batchStart = committed
+	}
+	if off+frameSize <= len(data) {
+		for scan := off + frameSize; scan+frameSize <= len(data); scan += frameSize {
+			if r, ok := decodeFrame(data[scan : scan+frameSize]); ok && r.Kind == RecordCommit {
+				return l, fmt.Errorf("WAL CRC at %d inside committed batch: %w", off, errCorrupt)
+			}
 		}
 	}
+	if committed == len(data) || !repair {
+		return l, nil
+	}
+	if err := f.Truncate(int64(committed)); err != nil {
+		return l, err
+	}
+	return l, syncFile(f, barrier)
 }
 
 type wal struct {
@@ -188,8 +229,10 @@ func openWALWithSyncMode(c Config, l Ledger, barrier BarrierMode) (*wal, Ledger,
 		return nil, l, err
 	}
 	w := &wal{file: f, mode: c.Mode, barrier: barrier}
-	if !c.Bootstrap {
-		l, err = replay(f, l, true)
+	if c.Bootstrap {
+		err = syncDir(c.Dir, barrier)
+	} else {
+		l, err = replay(f, l, true, barrier)
 		if err == nil && l.Epoch == 0 {
 			err = errCorrupt
 		}
@@ -212,10 +255,11 @@ func (w *wal) commit(records []record) error {
 		if w.mode == ModePerOpSync {
 			n = 1
 		}
-		buf := make([]byte, 0, n*frameSize)
+		buf := make([]byte, 0, (n+1)*frameSize)
 		for _, r := range records[:n] {
 			buf = r.appendTo(buf)
 		}
+		buf = record{Kind: RecordCommit, A: int64(n), B: int64(crc32.ChecksumIEEE(buf))}.appendTo(buf)
 		if _, err := w.file.Write(buf); err != nil {
 			return err
 		}
@@ -226,4 +270,18 @@ func (w *wal) commit(records []record) error {
 		records = records[n:]
 	}
 	return nil
+}
+
+// syncDir makes a newly created WAL's directory entry durable, so a crash
+// right after Bootstrap cannot lose the file that later restarts require.
+func syncDir(dir string, barrier BarrierMode) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	if err := syncFile(d, barrier); err != nil {
+		d.Close()
+		return err
+	}
+	return d.Close()
 }

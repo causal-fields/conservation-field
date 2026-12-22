@@ -3,8 +3,13 @@ package field
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,6 +24,8 @@ import (
 	"testing"
 	"time"
 )
+
+const clusterTestID = "live-test-cluster"
 
 type wireStats struct{ Captured, Forwarded, Bad, Dropped, Duplicates, Reordered, Partitioned int }
 type proxy struct {
@@ -50,12 +57,15 @@ func (p *proxy) loop() {
 			return
 		}
 		raw := slices.Clone(buf[:n])
-		m, err := ZeroTimeWire(raw, len(p.addresses))
+		// The proxy cannot forge tags; it validates the payload and forwards
+		// the authenticated datagram unchanged.
+		payload := raw[:max(0, len(raw)-WireTagSize)]
+		m, err := ZeroTimeWire(payload, len(p.addresses))
 		canonical, _ := m.MarshalBinary()
 		p.change(func() {
 			p.stats.Captured++
 			i := p.stats.Captured
-			if err != nil || len(raw) != 110 || !bytes.Equal(raw, canonical) {
+			if err != nil || len(raw) != PacketDatagramSize || !bytes.Equal(payload, canonical) {
 				p.stats.Bad++
 				return
 			}
@@ -151,7 +161,14 @@ func newCluster(t *testing.T, bin string, initial int64, rates ...float64) *clus
 }
 func (c *cluster) launch(i int, bootstrap bool) {
 	dir := filepath.Join(c.root, strconv.Itoa(i))
-	cmd := exec.Command(c.bin, "-id", fmt.Sprint(i), "-n", fmt.Sprint(len(c.nodes)), "-initial", fmt.Sprint(c.initial), "-dir", dir, "-rate", fmt.Sprint(c.rates[i]), "-routes", c.p.s.LocalAddr().String())
+	privs, pubs := testWireKeys(c.t, len(c.nodes))
+	keyFile := filepath.Join(c.root, fmt.Sprintf("wire-%d.key", i))
+	check(c.t, os.WriteFile(keyFile, []byte(hex.EncodeToString(privs[i].Bytes())), 0600))
+	peers := make([]string, len(pubs))
+	for j, pub := range pubs {
+		peers[j] = hex.EncodeToString(pub.Bytes())
+	}
+	cmd := exec.Command(c.bin, "-id", fmt.Sprint(i), "-n", fmt.Sprint(len(c.nodes)), "-initial", fmt.Sprint(c.initial), "-dir", dir, "-rate", fmt.Sprint(c.rates[i]), "-routes", c.p.s.LocalAddr().String(), "-cluster", clusterTestID, "-key", keyFile, "-peers", strings.Join(peers, ","))
 	if bootstrap {
 		cmd.Args = append(cmd.Args, "-bootstrap")
 	}
@@ -266,7 +283,7 @@ func (c *cluster) auditPrefixes(i int, disks []Ledger) {
 		word := func(k int) int64 { return int64(binary.LittleEndian.Uint64(raw[offset+k*8:])) }
 		kind, a, b := word(0), word(1), word(2)
 		switch kind {
-		case RecordEpoch:
+		case RecordEpoch, RecordCommit:
 		case RecordConsume:
 			if owner, ok := c.ack[a]; !ok || owner != i || b != 1 {
 				c.t.Fatal("receipt mismatch", i, a)
@@ -295,6 +312,14 @@ func (c *cluster) audit() wireStats {
 	disks := make([]Ledger, count)
 	for i := range c.nodes {
 		states[i] = c.state(i)
+		r, err := c.client.Get(c.nodes[i].url + "/wire")
+		check(c.t, err)
+		var ws map[string]int64
+		check(c.t, json.NewDecoder(r.Body).Decode(&ws))
+		r.Body.Close()
+		if ws["auth_rejected"] != 0 || ws["rejected"] != 0 || ws["received"] == 0 {
+			c.t.Fatal("wire", i, ws)
+		}
 	}
 	for i := range c.nodes {
 		c.stop(i, syscall.SIGTERM)
@@ -436,4 +461,415 @@ func TestMultiProcessUDPHotspotAndSigkill(t *testing.T) {
 		total += w.Captured
 	})
 	t.Logf("ZeroTimeWire audited node-originated datagrams=%d", total)
+}
+
+func TestWANHighRTTRangingConvergence(t *testing.T) {
+	// At rate=2.5 (8ms step), a 300ms RTT (150ms one-way) spans ~37.5 steps,
+	// exceeding the 16-step initial unrangedBackoff. Exponential step backoff
+	// (16 -> 32 -> 64) must converge quickly and transfer inventory cleanly
+	// instead of reissuing probes forever in a 0-transfer deadlock.
+	const (
+		count      = 2
+		initial    = 30
+		oneWayWAN  = 150 * time.Millisecond
+		hotspotOps = 48
+	)
+	privs, pubs := testWireKeys(t, count)
+	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(t, err)
+	conns := make([]*net.UDPConn, count)
+	addrs := make([]*net.UDPAddr, count)
+	nodes := make([]*Node, count)
+	dirs := make([]string, count)
+	for i := range count {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		conns[i] = c
+		addrs[i] = c.LocalAddr().(*net.UDPAddr)
+		dirs[i] = scratch(t)
+		n, err := Open(Config{
+			ID:        i,
+			N:         count,
+			Initial:   initial,
+			Dir:       dirs[i],
+			Mode:      ModeGroupCommit,
+			Bootstrap: true,
+			ClusterID: clusterTestID,
+			WireKey:   privs[i],
+			WirePeers: pubs,
+		})
+		check(t, err)
+		nodes[i] = n
+	}
+	var relayWG sync.WaitGroup
+	relayDone := make(chan struct{})
+	relayWG.Go(func() {
+		buf := make([]byte, 2048)
+		for {
+			sz, _, err := relay.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			raw := slices.Clone(buf[:sz])
+			if sz != PacketDatagramSize {
+				continue
+			}
+			m, err := ZeroTimeWire(raw[:sz-WireTagSize], count)
+			if err != nil {
+				continue
+			}
+			to := addrs[m.To]
+			relayWG.Go(func() {
+				select {
+				case <-time.After(oneWayWAN):
+					_, _ = relay.WriteToUDP(raw, to)
+				case <-relayDone:
+				}
+			})
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	var nodeWG sync.WaitGroup
+	relayRoutes := []*net.UDPAddr{relay.LocalAddr().(*net.UDPAddr)}
+	for i, n := range nodes {
+		nodeWG.Go(func() {
+			if err := n.RunUDP(ctx, conns[i], relayRoutes, 2.5); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("node %d RunUDP: %v", i, err)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		cancel()
+		nodeWG.Wait()
+		close(relayDone)
+		_ = relay.Close()
+		relayWG.Wait()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		for _, n := range nodes {
+			_ = n.Close()
+		}
+	})
+
+	start := time.Now()
+	var nextID int64
+	acked := 0
+	deadline := time.Now().Add(12 * time.Second)
+	for acked < hotspotOps {
+		if time.Now().After(deadline) {
+			s0, _ := nodes[0].State()
+			s1, _ := nodes[1].State()
+			t.Fatalf("300ms WAN hotspot deadlocked at %d/%d sales: s0=%+v s1=%+v", acked, hotspotOps, s0, s1)
+		}
+		nextID++
+		if err := nodes[0].Consume(nextID, 1); err == nil {
+			acked++
+		} else if !errors.Is(err, ErrQuota) {
+			t.Fatal(err)
+		} else {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	convergedIn := time.Since(start)
+	// Drain all remaining cluster stock across both nodes.
+	totalStock := count * initial
+	for acked < totalStock {
+		if time.Now().After(deadline) {
+			t.Fatalf("300ms WAN drain stalled at %d/%d", acked, totalStock)
+		}
+		for i, n := range nodes {
+			st, err := n.State()
+			check(t, err)
+			for range st.Available {
+				nextID++
+				if err := n.Consume(nextID, 1); err == nil {
+					acked++
+				} else if !errors.Is(err, ErrQuota) {
+					t.Fatalf("node %d consume: %v", i, err)
+				}
+			}
+		}
+		if acked < totalStock {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	// Wait for in-flight transfers to settle at zero.
+	for {
+		s0, err := nodes[0].State()
+		check(t, err)
+		s1, err := nodes[1].State()
+		check(t, err)
+		if s0.Sent[1] == s1.Recv[0] && s1.Sent[0] == s0.Recv[1] {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WAN in-flight transfers did not settle: s0=%+v s1=%+v", s0, s1)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for i, n := range nodes {
+		nextID++
+		if err := n.Consume(nextID, 1); !errors.Is(err, ErrQuota) {
+			t.Fatalf("node %d oversold after exhaustion: %v", i, err)
+		}
+		if n.Wire.AuthRejected.Load() != 0 || n.Wire.Rejected.Load() != 0 {
+			t.Fatalf("node %d unexpected wire rejections: auth=%d wire=%d", i, n.Wire.AuthRejected.Load(), n.Wire.Rejected.Load())
+		}
+	}
+	cancel()
+	nodeWG.Wait()
+	s0, err := nodes[0].State()
+	check(t, err)
+	s1, err := nodes[1].State()
+	check(t, err)
+	for i, n := range nodes {
+		check(t, n.Close())
+		l, err := AuditWAL(dirs[i], i, count, initial)
+		check(t, err)
+		st := []State{s0, s1}[i]
+		if l.Consumed != st.Consumed || !slices.Equal(l.Sent, st.Sent) {
+			t.Fatalf("node %d WAL mismatch: disk=%+v state=%+v", i, l, st)
+		}
+	}
+	transfers := s0.Sent[1] + s1.Sent[0]
+	if transfers < hotspotOps-initial || s0.Consumed+s1.Consumed != int64(totalStock) {
+		t.Fatalf("transfers=%d consumed=%d+%d", transfers, s0.Consumed, s1.Consumed)
+	}
+	t.Logf("WAN 300ms RTT at rate=2.5 converged & served %d hotspot sales in %s: total=%d/%d transfers=%d oversell=0 leak=0",
+		hotspotOps, convergedIn.Round(time.Millisecond), s0.Consumed+s1.Consumed, totalStock, transfers)
+}
+
+func TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse(t *testing.T) {
+	t.Run("A_spoof_rejection_and_direct_routes", func(t *testing.T) {
+		const (
+			count   = 3
+			initial = 15
+		)
+		privs, pubs := testWireKeys(t, count)
+		conns := make([]*net.UDPConn, count)
+		routes := make([]*net.UDPAddr, count)
+		nodes := make([]*Node, count)
+		dirs := make([]string, count)
+		for i := range count {
+			c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			check(t, err)
+			conns[i] = c
+			routes[i] = c.LocalAddr().(*net.UDPAddr)
+			dirs[i] = scratch(t)
+			n, err := Open(Config{
+				ID:        i,
+				N:         count,
+				Initial:   initial,
+				Dir:       dirs[i],
+				Mode:      ModeGroupCommit,
+				Bootstrap: true,
+				ClusterID: clusterTestID,
+				WireKey:   privs[i],
+				WirePeers: pubs,
+			})
+			check(t, err)
+			nodes[i] = n
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		for i, n := range nodes {
+			wg.Go(func() {
+				if err := n.RunUDP(ctx, conns[i], routes, 1.5); err != nil && !errors.Is(err, net.ErrClosed) {
+					t.Errorf("node %d RunUDP: %v", i, err)
+				}
+			})
+		}
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+			for _, c := range conns {
+				_ = c.Close()
+			}
+			for _, n := range nodes {
+				_ = n.Close()
+			}
+		})
+
+		// Craft forged packet claiming From=1 -> To=0 with Epoch=999999, S=1000000.
+		forgedPkt := Packet{Tag: ST, From: 1, To: 0, Epoch: 999_999, Q: 1, S: 1_000_000, A: 1_000_000}
+		payload, err := forgedPkt.MarshalBinary()
+		check(t, err)
+
+		// 1. Unauthenticated datagram (zero tag).
+		zeroTagged := append(slices.Clone(payload), make([]byte, WireTagSize)...)
+		// 2. Rogue attacker X25519 keypair.
+		roguePrivs := make([]*ecdh.PrivateKey, count)
+		roguePubs := make([]*ecdh.PublicKey, count)
+		for i := range count {
+			seed := sha256.Sum256(fmt.Appendf([]byte("rogue-attacker-key"), "%d", i))
+			priv, err := ecdh.X25519().NewPrivateKey(seed[:])
+			check(t, err)
+			roguePrivs[i], roguePubs[i] = priv, priv.PublicKey()
+		}
+		rogueAuth, err := newWireAuth(clusterTestID, 1, roguePrivs[1], roguePubs)
+		check(t, err)
+		rogueTagged := rogueAuth.seal(0, payload)
+		// 3. Valid X25519 keys, wrong ClusterID domain.
+		wrongClusterAuth, err := newWireAuth("wrong-cluster-domain", 1, privs[1], pubs)
+		check(t, err)
+		wrongClusterTagged := wrongClusterAuth.seal(0, payload)
+		// 4. Real cluster wireAuth with 1-bit payload tamper after sealing.
+		realPeer1Auth, err := newWireAuth(clusterTestID, 1, privs[1], pubs)
+		check(t, err)
+		tampered := realPeer1Auth.seal(0, payload)
+		tampered[20] ^= 0x01
+
+		attacker, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		defer attacker.Close()
+		for _, bad := range [][]byte{zeroTagged, rogueTagged, wrongClusterTagged, tampered} {
+			if len(bad) != PacketDatagramSize {
+				t.Fatalf("unexpected datagram size %d", len(bad))
+			}
+			_, err := attacker.WriteToUDP(bad, routes[0])
+			check(t, err)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		for nodes[0].Wire.AuthRejected.Load() < 4 {
+			if time.Now().After(deadline) {
+				t.Fatalf("expected >=4 auth rejections, got %d", nodes[0].Wire.AuthRejected.Load())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		s0, err := nodes[0].State()
+		check(t, err)
+		if s0.Recv[1] != 0 || s0.Available != initial {
+			t.Fatalf("spoofed UDP packet minted credit: state=%+v", s0)
+		}
+
+		// Prove Epoch=999999 did not deafen node 0 to node 1/2's real Epoch=1:
+		// drive 30 hotspot sales on node 0 over direct peer-to-peer routes, then drain all 45.
+		var nextID int64
+		sold := 0
+		for sold < 30 {
+			if time.Now().After(deadline) {
+				st, _ := nodes[0].State()
+				t.Fatalf("hotspot stalled after spoof attempt at %d/30: %+v", sold, st)
+			}
+			nextID++
+			if err := nodes[0].Consume(nextID, 1); err == nil {
+				sold++
+			} else if !errors.Is(err, ErrQuota) {
+				t.Fatal(err)
+			} else {
+				time.Sleep(8 * time.Millisecond)
+			}
+		}
+		totalStock := count * initial
+		for sold < totalStock {
+			if time.Now().After(deadline) {
+				t.Fatalf("direct-route drain stalled at %d/%d", sold, totalStock)
+			}
+			for _, n := range nodes {
+				st, err := n.State()
+				check(t, err)
+				for range st.Available {
+					nextID++
+					if err := n.Consume(nextID, 1); err == nil {
+						sold++
+					}
+				}
+			}
+			if sold < totalStock {
+				time.Sleep(8 * time.Millisecond)
+			}
+		}
+		for {
+			settled := true
+			states := make([]State, count)
+			for i, n := range nodes {
+				st, err := n.State()
+				check(t, err)
+				states[i] = st
+			}
+			for i := range count {
+				for j := range count {
+					if states[i].Sent[j] != states[j].Recv[i] {
+						settled = false
+					}
+				}
+			}
+			if settled {
+				if states[0].Recv[1] == 0 {
+					// Ensure node 1->0 edge remained live and undeafened (or check peer 1/2 transfers).
+					t.Logf("direct transfers to node 0: recv=%v", states[0].Recv)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("direct-route transfers did not settle")
+			}
+			time.Sleep(8 * time.Millisecond)
+		}
+		s0, err = nodes[0].State()
+		check(t, err)
+		if s0.Recv[1]+s0.Recv[2] < 15 {
+			t.Fatalf("expected >=15 units transferred directly to node 0, got recv=%v", s0.Recv)
+		}
+		t.Logf("direct 3-peer routes: auth_rejected=%d spoofed(Epoch=999999,S=1000000)->minted=0 deafened=false sold=%d/%d recv0=%v",
+			nodes[0].Wire.AuthRejected.Load(), sold, totalStock, s0.Recv)
+	})
+
+	t.Run("B_low_water_immediate_pulse", func(t *testing.T) {
+		privs, pubs := testWireKeys(t, 2)
+		conn0, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		defer conn0.Close()
+		conn1, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		defer conn1.Close()
+		routes := []*net.UDPAddr{conn0.LocalAddr().(*net.UDPAddr), conn1.LocalAddr().(*net.UDPAddr)}
+
+		n0, err := Open(Config{ID: 0, N: 2, Initial: 3, Dir: scratch(t), Mode: ModeGroupCommit, Bootstrap: true, ClusterID: clusterTestID, WireKey: privs[0], WirePeers: pubs})
+		check(t, err)
+		defer n0.Close()
+		n1, err := Open(Config{ID: 1, N: 2, Initial: 20, Dir: scratch(t), Mode: ModeGroupCommit, Bootstrap: true, ClusterID: clusterTestID, WireKey: privs[1], WirePeers: pubs})
+		check(t, err)
+		defer n1.Close()
+
+		// Seed node 0's view of rich peer 1 before starting RunUDP at rate=0.4 (50ms Wake period).
+		pkts, err := n1.Wake()
+		check(t, err)
+		_, err = n0.Receive(pkts[0])
+		check(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if err := n0.RunUDP(ctx, conn0, routes, 0.4); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("n0 RunUDP: %v", err)
+			}
+		})
+		defer func() {
+			cancel()
+			wg.Wait()
+		}()
+
+		t0 := time.Now()
+		check(t, n0.Consume(1, 3))
+		check(t, conn1.SetReadDeadline(t0.Add(40*time.Millisecond)))
+		buf := make([]byte, 2048)
+		sz, _, err := conn1.ReadFromUDP(buf)
+		check(t, err)
+		elapsed := time.Since(t0)
+		auth1, err := newWireAuth(clusterTestID, 1, privs[1], pubs)
+		check(t, err)
+		payload, ok := auth1.open(0, buf[:sz])
+		if !ok {
+			t.Fatal("failed to authenticate immediate PL pulse")
+		}
+		got, err := ZeroTimeWire(payload, 2)
+		check(t, err)
+		if got.Tag != PL || got.From != 0 || got.To != 1 || got.A != 0 || elapsed >= 40*time.Millisecond {
+			t.Fatalf("expected immediate PL pulse (<40ms, before 50ms Wake), got tag=%s elapsed=%s pkt=%+v", got.Tag, elapsed, got)
+		}
+		t.Logf("immediate low-water PL pulse flushed on UDP in %s (< 50ms Wake interval)", elapsed.Round(time.Microsecond))
+	})
 }

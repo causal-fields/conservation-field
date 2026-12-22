@@ -28,60 +28,72 @@ FANOUT = exp.FANOUT            # Structural gossip degree = 2 (1 stalest livenes
 PROBE_GAP = exp.PROBE_GAP      # Local scheduler cadence ratio (8 steps between regular probes)
 RANGE_EVERY = exp.RANGE_EVERY  # Structural ranging sparsification divisor (every 8th probe)
 
-# Pure mathematical constants (zero empirical tuning):
+# Tuning parameters expressed in units of e. Writing a number as a function of
+# e does not derive it: each value below is a design choice that replaced a
+# V2.2 literal, and a different choice would be equally consistent.
 EULER_E = math.e
-# Per-edge EMA memory in edge cycles (2*e ~= 5.44 -> ~10x Poisson variance reduction without double-counting N)
+# Per-edge EMA memory in edge cycles. 2e ~= 5.44 is a chosen window length.
 M_EDGE_BASE = 2.0 * EULER_E
-# Exact Poisson zero-arrival stopping threshold:
-# P(>=1 local arrival during 1 RTT flight) = 1 - exp(-nu_i) < 1/e  <=>  nu_i < -ln(1 - 1/e) ~= 0.4587
+# Last-unit stop rule. The 1/e risk level is a choice; given that choice,
+# P(>=1 local arrival in one RTT flight) = 1 - exp(-nu_i) < 1/e  <=>  nu_i < -ln(1 - 1/e)
+# follows exactly from the Poisson model.
 POISSON_STOP_THRESH = -math.log(1.0 - 1.0 / EULER_E)
-# Exact Boltzmann/logistic unit-energy hysteresis barrier: sigmoid(-1) = 1 / (1 + e) ~= 0.2689
+# Hysteresis coefficient. sigmoid(-1) = 1/(1+e) ~= 0.2689 replaced FRICTION=0.25;
+# no physical energy scale sets it.
 GIBBS_BARRIER = 1.0 / (1.0 + EULER_E)
 
 
 CONSTANT_AUDIT_TABLE = [
     (
         'H_M (V2.1=64, V2.2=96)',
-        'ELIMINATED',
-        'Bayesian Gamma-Exponential right-censored causal survival horizon H_eff (in RTT flights)',
-        'H_0 = e^2 * (1 + ln(N_vis)); online posterior H_e = (H_0 + sum(rev_flights) + active_flights_since_rev) / (1 + rev_count)',
+        'REPLACED (estimator + tuned prior)',
+        'Gamma-Exponential right-censored survival horizon H_eff (in RTT flights)',
+        'Posterior H_e = (H_0 + sum(rev_flights) + active_flights_since_rev) / (1 + rev_count) is derived; '
+        'prior H_0 = e^2 * (1 + ln(N_vis)) is a tuning parameter. Floor = observed demand-bearing flights '
+        'since the last reversal (right-censored survival already seen)',
     ),
     (
         'MEMORY (6) & SMOOTH',
-        'ELIMINATED',
-        'Reversal-adaptive per-edge EMA window M_edge (ceiling 2*e ~= 5.44)',
-        'Base window 2*e cycles (~10x variance reduction); capped at rev_cycles / e; resets to 1 on 2-sigma '
-        'chi-squared gradient reversal and relaxes via M_edge = min(M_cap, cycles_since_rev + 1)',
+        'REPLACED (tuning parameter + derived cap)',
+        'Reversal-adaptive per-edge EMA window M_edge, base 2*e ~= 5.44',
+        'Base 2e is a chosen window. Cap T_rev / e is derived: first-order feedback with delay T is '
+        'non-oscillatory iff gain * T <= 1/e (Lambert-W critical damping)',
     ),
     (
         '0.45 (last-unit guard)',
-        'ELIMINATED',
-        'Exact Poisson stopping threshold -ln(1 - 1/e) ~= 0.4587',
-        'Requires P(>=1 local arrival in 1 RTT) = 1 - exp(-nu_i) < 1/e before coalescing last unit',
+        'REPLACED (tuning parameter)',
+        'Poisson stop threshold -ln(1 - 1/e) ~= 0.4587',
+        'The 1/e risk level is chosen; only its mapping to nu_i via 1 - exp(-nu_i) is derived',
     ),
     (
         'FRICTION (0.25)',
-        'ELIMINATED',
-        'Gibbs / logistic unit barrier 1 / (1 + e) ~= 0.2689',
-        'Pure mathematical sigmoid(-1) hysteresis coefficient (no empirical fitting)',
+        'REPLACED (tuning parameter)',
+        'Hysteresis coefficient 1 / (1 + e) ~= 0.2689',
+        'Chosen value close to the V2.2 literal; not derived from the model',
     ),
     (
         'FRICTION_HORIZON (8)',
-        'ELIMINATED',
-        'Node structural causal window M_node = e * (1 + ln(N_vis))',
-        'Dimensionless gossip mixing scale in cycles instead of hardcoded 8 flights',
+        'REPLACED (tuning parameter)',
+        'Node structural window M_node = e * (1 + ln(N_vis))',
+        'Logarithmic growth in visible peers is a modelling choice; the factor e is chosen',
     ),
     (
         '2.2 (in-flight cap factor)',
-        'ELIMINATED',
-        'Exact 2-flight Poisson bound: ceil(2*nu_j + sqrt(2*nu_j) + 1)',
-        'Mean + 1-sigma over delivery flight + ack flight (mu + sqrt(mu) + 1)',
+        'REPLACED (derived)',
+        'Two-flight Poisson bound ceil(2*nu_j + sqrt(2*nu_j) + 1)',
+        'Mean + 1-sigma over delivery flight + ack flight (mu + sqrt(mu) + 1); the 1-sigma width is a choice',
+    ),
+    (
+        'barrier sqrt term',
+        'DERIVED',
+        'Binomial standard deviation sqrt(w_i * (1 - w_i) * A)',
+        'Spread of A units split with share w_i; no free parameter',
     ),
     (
         '5 * (w_bar + 3*w_std)',
-        'ELIMINATED (5 -> 2e)',
+        'REPLACED (tuning parameter)',
         '2*e * (w_bar + 3*w_std) ~= 5.44 * 3-sigma bound',
-        'Replaces integer 5 with 2*e; retains textbook 3-sigma Chebyshev/Gaussian spread',
+        'The multiplier 2e and the 3-sigma width are both chosen',
     ),
     (
         'V2_WAKE (0.02s local)',
@@ -106,7 +118,7 @@ CONSTANT_AUDIT_TABLE = [
 
 def format_constant_audit_table():
     lines = [
-        '| V2.2 Constant | V3 Status | V3 Mathematical / Structural Replacement | Derivation / Basis |',
+        '| V2.2 Constant | V3 Status | V3 Replacement | Derived vs Chosen |',
         '|---|---|---|---|',
     ]
     for old, status, repl, basis in CONSTANT_AUDIT_TABLE:
@@ -140,6 +152,11 @@ class DualMonotoneLedger(exp.LedgerBase):
         self.wal_returned_hist = [0] * self.N
         for i in range(self.N):
             self.wal[i]['returned'] = 0
+        # Durable WAL records written atomically with 'returned'. Applied
+        # refund IDs make client retries idempotent; refunded order IDs keep a
+        # fresh refund ID from refunding the same order twice.
+        self.wal_refund_ids = [set() for _ in range(self.N)]
+        self.wal_refunded_orders = [set() for _ in range(self.N)]
 
     def avail(self, i):
         return (
@@ -150,18 +167,25 @@ class DualMonotoneLedger(exp.LedgerBase):
             - self.consumed[i]
         )
 
-    def can_refund(self, i):
-        return self.returned[i] < self.consumed[i]
+    def refund(self, i, refund_id, order_id):
+        """Apply a client refund RPC at the selling node.
 
-    def refund(self, i):
-        if self.returned[i] >= self.consumed[i]:
-            return False
+        order_id = (seller, k) names the seller's k-th sale, which the seller
+        can check against its own durable consumed counter. Returns True when
+        the refund is applied or was already applied (idempotent ACK).
+        """
+        if refund_id in self.wal_refund_ids[i]:
+            return True
+        seller, k = order_id
+        if seller != i or not 1 <= k <= self.consumed[i] or order_id in self.wal_refunded_orders[i]:
+            raise AssertionError('refund %r for order %r rejected at node %d' % (refund_id, order_id, i))
         value = self.returned[i] + 1
         self.wal[i]['returned'] = value  # write-ahead, monotone non-decreasing
+        self.wal_refund_ids[i].add(refund_id)
+        self.wal_refunded_orders[i].add(order_id)
         self.wal_returned_hist[i] = max(self.wal_returned_hist[i], value)
         self.returned[i] = value
-        if hasattr(self.sim, 'note_refund'):
-            self.sim.note_refund(i)
+        self.sim.note_refund(i, order_id)
         self.check()
         self.after_refund(i)
         return True
@@ -183,6 +207,9 @@ class DualMonotoneLedger(exp.LedgerBase):
                 s.violate('WAL returned regression at %d' % i)
             if not (0 <= self.returned[i] <= self.consumed[i]):
                 s.violate('returned[%d]=%d outside [0, consumed=%d]' % (i, self.returned[i], self.consumed[i]))
+            if len(self.wal_refunded_orders[i]) != wal['returned']:
+                s.violate('refunded orders %d != WAL returned %d at %d' % (
+                    len(self.wal_refunded_orders[i]), wal['returned'], i))
             if si != wal['sent'] or wal['sent'] != self.wal_sent_hist[i]:
                 s.regressions.add('sent')
                 s.violate('WAL sent regression at %d' % i)
@@ -296,8 +323,9 @@ class AdaptiveEdge:
 class ConservationFieldV3(DualMonotoneLedger):
     """
     Adaptive Causal Horizon V3 + Dual-Monotone Reversible Lifecycle.
-    Zero empirical constants (H_M, MEMORY, 0.45, FRICTION, FRICTION_HORIZON, 2.2
-    eliminated); 100% Zero-Time Wire compatible with experiment.audit_wire.
+    V2.2 literals are replaced by estimators where a derivation exists and by
+    documented tuning parameters elsewhere (see CONSTANT_AUDIT_TABLE).
+    Zero-Time Wire compatible with experiment.audit_wire.
     """
     TRANSFERS = True
     ZERO_TIME_WIRE = True
@@ -318,6 +346,9 @@ class ConservationFieldV3(DualMonotoneLedger):
         self.last_pulse = [-1] * self.N
         self.coalesced = self.stalls = self.max_cap = 0
         self.reversals_detected = 0
+        # Fractional transfer remainder per edge, so sub-unit flows add up
+        # instead of being rounded away on every control step.
+        self.carry = [[0.0] * self.N for _ in range(self.N)]
 
     def start(self):
         rng = random.Random(self.sim.seed * 31 + 7)
@@ -339,6 +370,7 @@ class ConservationFieldV3(DualMonotoneLedger):
         self.hint_vq[i] = [0] * self.N
         self.last_pulse[i] = -1
         self.hint_cursor[i] = i
+        self.carry[i] = [0.0] * self.N
 
     def on_restart(self, i):
         super().on_restart(i)
@@ -597,14 +629,18 @@ class ConservationFieldV3(DualMonotoneLedger):
 
     def _causal_horizon(self, cuts, m_node):
         # Bayesian Gamma-Exponential right-censored survival estimator (in RTT flights):
-        # Prior H_0 = e * M_node = e^2 * (1 + ln(N_vis)) flights; updates online from
-        # active demand-bearing flights and 2-sigma chi-squared gradient reversals.
+        # Tuned prior H_0 = e * M_node flights; updates online from active
+        # demand-bearing flights and 2-sigma chi-squared gradient reversals.
+        # Right-censoring: the current gradient has already survived the
+        # demand-bearing flights observed since its last reversal (counted in
+        # w_bar units), so the posterior mean is never below that.
         h_0 = EULER_E * m_node
-        h_sum = 0.0
+        h_sum = seen = 0.0
         for e in cuts:
             h_e = (h_0 + e.rev_interval_sum + e.active_flights_since_rev) / (1.0 + e.rev_count)
             h_sum += h_e
-        return max(1.0, h_sum / len(cuts))
+            seen += e.active_flights_since_rev
+        return max(1.0, h_sum / len(cuts), seen / len(cuts))
 
     def control(self, i, delta_step, targets):
         self.last_control[i] = self.local_step[i]
@@ -645,8 +681,17 @@ class ConservationFieldV3(DualMonotoneLedger):
         total = local + sum(e.v_bar / e.cycle_bar for e in cuts)
         if not total:
             return True
-        prior = (1.0 - alpha) / (len(cuts) + 1)
-        wi = prior + alpha * local / total
+        # The uniform prior reserves an equal share at every node. With no
+        # resolvable local demand (nu_i == 0) that share would strand stock, so
+        # the prior follows the observed demand split instead.
+        # Prior and likelihood then coincide, so the share is d / total exactly
+        # (summing the two terms in floating point can exceed 1).
+        if nu_i == 0.0:
+            share = lambda d: d / total
+        else:
+            prior = (1.0 - alpha) / (len(cuts) + 1)
+            share = lambda d: prior + alpha * d / total
+        wi = share(local)
         barrier = (
             (1.0 - alpha) * math.sqrt(wi * (1.0 - wi) * A)
             + alpha * A * wi * GIBBS_BARRIER * req / (req + m_node)
@@ -692,11 +737,11 @@ class ConservationFieldV3(DualMonotoneLedger):
                     and edge.v_bar > 2 * edge.u_bar
                     and edge.dq > 0
                     and (edge.key[0], edge.dq) > edge.served
-                    and not any(b >= 1 and nu < nu_i for _, _, b, _, nu in peers)
+                    and not any(b >= 1 and (nu, k) < (nu_i, i) for k, _, b, _, nu in peers)
                 ):
                     candidates.append((nu_j, j, 1))
             else:
-                wj = prior + alpha * (edge.v_bar / edge.cycle_bar) / total
+                wj = share(edge.v_bar / edge.cycle_bar)
                 deficit = A * wj - aj
                 if deficit > 0 and (q_star >= 1 or aj == 0):
                     flow = gamma * min(q_star, deficit)
@@ -709,7 +754,12 @@ class ConservationFieldV3(DualMonotoneLedger):
         for flow, j, room in sorted(candidates, reverse=True):
             if free <= 0:
                 break
-            amount = min(free, room, max(int(self.edges[i][j].rep_a <= 0 or a == 1), round(flow * scale)))
+            owed = self.carry[i][j] + flow * scale
+            whole = int(owed)
+            amount = min(free, room, max(int(self.edges[i][j].rep_a <= 0 or a == 1), whole))
+            # Keep only the fractional remainder; units blocked by free/room are
+            # recomputed from fresh state next step rather than banked.
+            self.carry[i][j] = max(0.0, min(owed - amount, owed - whole))
             if not amount:
                 continue
             edge = self.edges[i][j]
@@ -734,42 +784,23 @@ class NaiveMutableRefund(exp.ConservationFieldV2):
     Explicit Negative Control: mutates consumed[i] -= 1 in place on refund
     instead of maintaining a dual-monotone returned[i] counter.
 
-    Demonstrates TWO real distributed failure modes under crash + refund waves:
-      1. Immediate WAL monotonicity violation (consumed[i] < wal_consumed_hist[i]).
-      2. Stale WAL / un-deduplicated refund replay ambiguity: because decrement
-         is NOT a monotone join-semilattice, replaying a pre-crash refund batch
-         (or restoring a post-refund WAL value after subsequent consumes) creates
-         phantom stock and causes REAL OVERSELL (net_sold > Q).
+    Failure modes arise from the harness alone, with no injected replay:
+      1. WAL monotonicity violation (consumed[i] < wal_consumed_hist[i]).
+      2. The decrement is not idempotent and ignores refund_id, so a client
+         retry of the same refund RPC returns a second unit. That phantom
+         stock is later sold: REAL OVERSELL (net_sold > Q).
     """
     ZERO_TIME_WIRE = True
 
-    def __init__(self, sim):
-        super().__init__(sim)
-        self.pending_refund_replay = [0] * self.N
-
-    def can_refund(self, i):
-        return self.consumed[i] >= 1
-
-    def refund(self, i):
+    def refund(self, i, refund_id, order_id):
         if self.consumed[i] < 1:
             return False
         # Anti-pattern: in-place decrement breaks monotone WAL semantics!
         self.consumed[i] -= 1
         self.wal[i]['consumed'] = self.consumed[i]
-        self.pending_refund_replay[i] += 1
-        if hasattr(self.sim, 'note_refund'):
-            self.sim.note_refund(i)
+        self.sim.note_refund(i, order_id)
         self.check()
         return True
-
-    def on_crash(self, i):
-        # On crash, an un-deduplicated refund batch (non-idempotent decrement)
-        # or stale WAL checkpoint re-applies the decrement upon recovery.
-        replay_amt = min(self.wal[i]['consumed'], self.pending_refund_replay[i])
-        if replay_amt > 0:
-            self.wal[i]['consumed'] -= replay_amt
-            self.pending_refund_replay[i] = 0
-        super().on_crash(i)
 
     def check(self):
         # Independent hardened auditor (aware of oracle net_sold = sold - refunded)
@@ -836,16 +867,19 @@ class DualMonotoneV2(DualMonotoneLedger, exp.ConservationFieldV2):
 class ReversibleCentralLock(exp.CentralLock):
     """CentralLock oracle baseline extended with leader-side atomic refund for refund-wave chaos worlds."""
 
-    def can_refund(self, _i):
-        refunded = getattr(self.sim, 'refunded', 0)
-        return self.quorum() and (self.sim.sold - refunded) >= 1
+    def __init__(self, sim):
+        super().__init__(sim)
+        self.refund_ids = set()
 
-    def refund(self, i):
-        if not self.can_refund(i):
+    def refund(self, i, refund_id, order_id):
+        # Leader-side atomic refund; False means no quorum and the client retries.
+        if not self.quorum():
             return False
+        if refund_id in self.refund_ids:
+            return True
+        self.refund_ids.add(refund_id)
         self.stock += 1
-        if hasattr(self.sim, 'note_refund'):
-            self.sim.note_refund(i)
+        self.sim.note_refund(i, order_id)
         self.check()
         return True
 

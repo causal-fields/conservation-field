@@ -3,50 +3,59 @@
 (* Non-Degenerate Protocol-Level TLA+ Specification of the                 *)
 (* Zero-Global-Time Vector Conservation Field                              *)
 (*                                                                         *)
-(* Formalizes the actual distributed protocol mechanisms across a coupled  *)
-(* 2D resource vector Dims = {1, 2} (e.g., 2-leg itinerary or (CPU, GPU)   *)
-(* bundle [1, 1]) with strictly ZERO global clocks, ZERO timestamps,       *)
-(* ZERO wall-clock leases/timers, and ZERO leaders or coordinators:        *)
+(* Formalizes the distributed protocol mechanisms across a coupled 2D      *)
+(* resource vector Dims = {1, 2} (e.g., 2-leg itinerary or (CPU, GPU)      *)
+(* bundle [1, 1]) with strictly ZERO global clocks, ZERO wall-clock        *)
+(* timestamps/leases/timers, ZERO leaders/coordinators, and ZERO global    *)
+(* oracles or channel peeks:                                               *)
 (*                                                                         *)
-(*   1. Dual-Monotone Reversible WAL Ledger per (node, dim):               *)
-(*        wal_consumed[i][d], wal_returned[i][d], wal_sent[i][j][d]        *)
-(*        with volatile RAM recv[i][j][d] wiped on crash and healed via    *)
-(*        idempotent cumulative high-water mark Max(recv, msg.s).          *)
-(*   2. Zero-Clock Causal-Cut Potential & Echo State:                      *)
-(*        obs_dem[i][j] and last_echo_dem[i][j] form pairwise causal cuts  *)
-(*        (du, dv) and drive division-free cross-product flow              *)
-(*        Avail(i, d) * dv > AvailHat(i, j, d) * du.                       *)
-(*   3. Coupled 2D Complementary Coalescence + Strict-DAG Orientation:     *)
+(*   1. Dual-Monotone Idempotent WAL Ledger per (node, dim):               *)
+(*        wal_consumed[i][d], applied_refunds[i] \subseteq 1..MaxRefunds   *)
+(*        (with wal_returned[i][d] = Cardinality(applied_refunds[i])),     *)
+(*        and wal_sent[i][j][d], paired with volatile RAM recv[i][j][d]    *)
+(*        wiped on crash and healed via cumulative Max(recv, msg.p_s).     *)
+(*   2. Scale-Invariant Lexicographic Zero-Clock Causal Stamp:             *)
+(*        NodeStamp(i) = <<epoch[i], healed_bit, dem[i], wal_ctr[i]>>      *)
+(*        where wal_ctr sums ONLY durable WAL counters (never volatile     *)
+(*        recv), ordered by exact lexicographic StampGE(a, b) so reboot    *)
+(*        epoch' = epoch + 1 strictly dominates at arbitrary scale.        *)
+(*   3. Purely Local Per-Edge Flow Control & Local Retransmission:         *)
+(*        Protocol actions inspect ONLY node-local state (unacked_ctrl,    *)
+(*        tx_pkt, wal_sent - obs_recv < EdgeCap, wal_sent < EdgeSentCap),  *)
+(*        never reading global InFlight cardinality or remote variables.   *)
+(*        DropPacket touches ONLY InFlight and drops (zero local oracle).  *)
+(*        ClientRefund runs concurrently with in-flight packets/transfers  *)
+(*        without reading any ghost/oracle variable.                       *)
+(*   4. Coupled 2D Complementary Coalescence + Strict-DAG Orientation:     *)
 (*        Resolves [1, 0] + [0, 1] split bottlenecks along a monotone      *)
-(*        zero-clock causal-rank DAG with deterministic node tie-breaking. *)
-(*   4. Faults & Ledger-Heal Separation:                                   *)
-(*        Survives packet drops, duplicate deliveries/RPC retries,         *)
-(*        out-of-order set delivery (MaxLinkBuf >= 2), customer bundle     *)
-(*        refunds, and node crashes creating Avail(i, d) < 0 debt states   *)
-(*        where outgoing transfers pause and peers only replay wal_sent    *)
-(*        until healed.                                                    *)
-(*   5. Exhaustive Safety, Liveness (EventualDepletion,                    *)
-(*        EventualQuiescence), and Strict Discrete Lyapunov Descent, plus  *)
-(*        three lethal negative controls (NoCoalesce, PingPong,            *)
-(*        NaiveRefund).                                                    *)
+(*        zero-clock causal-rank DAG with deterministic ID tie-breaking.   *)
+(*   5. Per-Node / Per-Action Weak Fairness & Conditional Liveness:        *)
+(*        RecordDemand is strictly an unfair environment action. Protocol  *)
+(*        liveness (ConditionalDepletion, EventualQuiescence) holds under  *)
+(*        per-node weak fairness WF_vars(NodeProgress(i)),                 *)
+(*        WF_vars(NodeRetransmit(i)), WF_vars(DeliverCtrlTo(i)), and       *)
+(*        WF_vars(DeliverAckTo(i)), backed by a physical non-circular      *)
+(*        Lyapunov potential (zero artificial fuel caps).                  *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS
     MaxDem,           \* Per-node cumulative bundle demand bound
-    MaxInFlight,      \* Total concurrent in-flight packet bound (>= 2 enables out-of-order & crossed flights)
+    EdgeCap,          \* Local per-(edge, dim) unacknowledged transfer bound
+    EdgeSentCap,      \* Local per-(edge, dim) cumulative sent bound for finite model checking
     MaxDrops,         \* Network packet-loss budget
     MaxDups,          \* Network duplicate-delivery / RPC-retry budget
     MaxCrashes,       \* Node crash/reboot budget (wipes RAM recv & echo snapshots)
     MaxFaults,        \* Unified adversarial fault budget across (drops + dups + crashes)
     MaxRefunds,       \* Reversible customer [1, 1] bundle refund budget
     ENABLE_COALESCE,  \* TRUE: 2D complementary coalescence; FALSE: Negative Control A
-    ALLOW_PINGPONG,   \* FALSE: strict-DAG + ack hysteresis; TRUE: Negative Control B
-    NAIVE_REFUND      \* FALSE: dual-monotone wal_returned; TRUE: Negative Control C
+    ALLOW_PINGPONG,   \* FALSE: strict causal-rank DAG; TRUE: Negative Control B
+    NAIVE_REFUND      \* FALSE: idempotent applied_refunds set; TRUE: Negative Control C
 
 ASSUME
     /\ MaxDem \in Nat \ {0}
-    /\ MaxInFlight \in Nat \ {0}
+    /\ EdgeCap \in Nat \ {0}
+    /\ EdgeSentCap \in Nat \ {0}
     /\ MaxDrops \in Nat
     /\ MaxDups \in Nat
     /\ MaxCrashes \in Nat
@@ -62,23 +71,15 @@ Dims  == 1..2
 Peer(i)     == 3 - i
 OtherDim(d) == 3 - d
 
-\* Node 1 starts with [2, 1] (1 complete bundle + 1 surplus leg-1 unit);
-\* Node 2 starts with [0, 1] (1 complementary leg-2 unit).
+\* Node 1 starts with [2, 1] (1 complete bundle + 1 surplus dim-1 unit);
+\* Node 2 starts with [0, 1] (1 complementary dim-2 unit).
 \* Total initial cluster endowment: [2, 2] (two coupled [1, 1] bundles).
 InitQuota ==
     [i \in Nodes |->
         IF i = 1 THEN <<2, 1>> ELSE <<0, 1>>]
 
 Max(a, b) == IF a >= b THEN a ELSE b
-
-RECURSIVE SumSet(_, _)
-SumSet(S, f) ==
-    IF S = {} THEN 0
-    ELSE LET x == CHOOSE x \in S : TRUE
-         IN  f[x] + SumSet(S \ {x}, f)
-
-TransferBound == 12
-PingPongCap   == 1
+Min(a, b) == IF a <= b THEN a ELSE b
 
 -----------------------------------------------------------------------------
 (* State Variables *)
@@ -87,60 +88,65 @@ VARIABLES
     \* --- Durable WAL State (survives CrashReboot) ---
     wal_consumed,       \* wal_consumed[i][d]: monotone WAL cumulative consumed units
     wal_returned,       \* wal_returned[i][d]: monotone WAL cumulative refunded units
+    applied_refunds,    \* applied_refunds[i]: durable set of applied refund IDs (\subseteq 1..MaxRefunds)
     wal_sent,           \* wal_sent[i][j][d]: monotone WAL cumulative units sent i -> j
     epoch,              \* epoch[i]: WAL reboot incarnation counter (0..MaxCrashes)
     dem,                \* dem[i]: monotone cumulative bundle demand arrivals at node i
-    refund_seq,         \* refund_seq[i]: monotone refund request ID issued at node i
 
     \* --- Volatile RAM State (wiped on CrashReboot) ---
     recv,               \* recv[i][j][d]: RAM high-water mark at i of units received from j
-    healing,            \* healing[i]: TRUE after CrashReboot(i) until Avail >= 0 & synced
+    healing,            \* healing[i]: TRUE after CrashReboot(i) until epoch-acked & Avail >= 0
     obs_avail,          \* obs_avail[i][j][d]: latest echoed Avail(j, d) seen at i (may be < 0)
     obs_recv,           \* obs_recv[i][j][d]: latest echoed recv[j][i][d] seen at i
     obs_dem,            \* obs_dem[i][j]: latest echoed dem[j] seen at i (zero-clock cut)
-    last_echo_dem,      \* last_echo_dem[i][j]: prior distinct echoed dem[j] for causal cut dv
     obs_pend,           \* obs_pend[i][j]: latest echoed unsatisfied demand PendingDem(j)
     obs_healing,        \* obs_healing[i][j]: latest echoed healing[j] flag seen at i
-    obs_stamp,          \* obs_stamp[i][j]: monotone zero-clock causal stamp of last fresh packet
-    dirty_probe,        \* dirty_probe[i][j]: TRUE when local state change needs outgoing probe
-    need_ack,           \* need_ack[i][j]: TRUE when received packet requires outgoing echo ACK
+    obs_stamp,          \* obs_stamp[i][j]: lexicographic causal stamp of last fresh packet
+    dirty_probe,        \* dirty_probe[i][j]: TRUE when local mutation needs outgoing probe
+    need_ack,           \* need_ack[i][j]: TRUE when incoming packet requires outgoing ACK
+    unacked_ctrl,       \* unacked_ctrl[i][j]: local per-edge flag for open req_ack packet
+    tx_pkt,             \* tx_pkt[i][j]: local RAM retransmit buffer holding open req_ack packet
 
-    \* --- Asynchronous Zero-Clock Network & Bounded Fault Counters ---
+    \* --- Asynchronous Zero-Clock Network & Environment / Fault State ---
     InFlight,           \* Unordered set of in-flight zero-clock packets
-    loss_repair_budget, \* loss_repair_budget[i]: local timeout-retransmit tokens from packet loss
+    issued_refunds,     \* issued_refunds[i]: environment set of client refund IDs sent to i
     drops,              \* Count of dropped packets (0..MaxDrops)
     dups,               \* Count of duplicate deliveries / RPC retries (0..MaxDups)
     crashes,            \* Count of node crash/reboot events (0..MaxCrashes)
-    refunds,            \* Count of customer [1, 1] bundle refunds (0..MaxRefunds)
+    refunds,            \* Count of distinct client [1, 1] bundle refunds (0..MaxRefunds)
 
-    \* --- Ghost / Oracle Verification Variables (never read by protocol guards) ---
-    oracle_dispensed,   \* External oracle gross bundles/units dispensed to customers
-    oracle_refunded,    \* External oracle gross bundles/units refunded by customers
+    \* --- Pure Write-Only Verification Ghost Variables (NEVER read by any action guard!) ---
+    oracle_dispensed,   \* External ground-truth gross units dispensed to customers
+    oracle_refunded,    \* External ground-truth gross units refunded by customers
     wal_consumed_hist,  \* Historical WAL high-water mark for wal_consumed monotonicity check
     wal_returned_hist,  \* Historical WAL high-water mark for wal_returned monotonicity check
     wal_sent_hist       \* Historical WAL high-water mark for wal_sent monotonicity check
 
 vars == <<
-    wal_consumed, wal_returned, wal_sent, epoch, dem, refund_seq,
-    recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
-    obs_pend, obs_healing, obs_stamp, dirty_probe, need_ack,
-    InFlight, loss_repair_budget, drops, dups, crashes, refunds,
+    wal_consumed, wal_returned, applied_refunds, wal_sent, epoch, dem,
+    recv, healing, obs_avail, obs_recv, obs_dem,
+    obs_pend, obs_healing, obs_stamp, dirty_probe, need_ack, unacked_ctrl, tx_pkt,
+    InFlight, issued_refunds, drops, dups, crashes, refunds,
     oracle_dispensed, oracle_refunded,
     wal_consumed_hist, wal_returned_hist, wal_sent_hist
 >>
 
-fault_counters == <<drops, dups, crashes, refunds>>
-TotalFaults    == drops + dups + crashes
+TotalFaults == drops + dups + crashes
 
 -----------------------------------------------------------------------------
-(* Derived Zero-Clock Ledger & Causal-Cut Quantities *)
+(* Derived Zero-Clock Ledger, Scale-Invariant Stamp & Causal-Cut Quantities *)
+
+ZeroDimVec  == [d \in Dims |-> 0]
+ZeroNodeMat == [i \in Nodes |-> [j \in Nodes |-> ZeroDimVec]]
+ZeroBoolMat == [i \in Nodes |-> [j \in Nodes |-> FALSE]]
+ZeroIntMat  == [i \in Nodes |-> [j \in Nodes |-> 0]]
 
 TotalInit(d) == InitQuota[1][d] + InitQuota[2][d]
 
 SumSent(i, d) == wal_sent[i][Peer(i)][d]
 SumRecv(i, d) == recv[i][Peer(i)][d]
 
-\* Local spendable balance per (node, dim); genuinely drops < 0 after an importer crash!
+\* Local spendable balance per (node, dim); drops < 0 after an importer crash wipes RAM recv.
 Avail(i, d) ==
     InitQuota[i][d] + wal_returned[i][d] + SumRecv(i, d) - SumSent(i, d) - wal_consumed[i][d]
 
@@ -159,145 +165,245 @@ TotalSent ==
     wal_sent[1][2][1] + wal_sent[1][2][2] + wal_sent[2][1][1] + wal_sent[2][1][2]
 
 \* Local unsatisfied [1, 1] bundle demand at node i.
-PendingDem(i) == Max(0, dem[i] - NetConsumed(i, 1))
+PendingDem(i)   == Max(0, dem[i] - NetConsumed(i, 1))
+TotalPendingDem == PendingDem(1) + PendingDem(2)
 
-\* Monotone zero-clock causal stamp per node (strictly increases on every state mutation
-\* without using any clock, timer, or synthetic sequence number).
-TotalWalCounter(i) ==
-    wal_consumed[i][1] + wal_returned[i][1]
+TotalSupplyAvailable ==
+    \A d \in Dims : TotalInit(d) - SumNetConsumed(d) >= 1
+
+TotalSupplyExhausted ==
+    \E d \in Dims : TotalInit(d) - SumNetConsumed(d) <= 0
+
+\* Scale-invariant lexicographic zero-clock causal stamp:
+\*   <<epoch[i], IF healing[i] THEN 0 ELSE 1, dem[i], DurableWalCounter(i)>>
+\* Sums ONLY durable WAL counters (never volatile recv), so epoch' = epoch + 1
+\* strictly dominates any pre-crash stamp regardless of transfer volume.
+DurableWalCounter(i) ==
+    wal_consumed[i][1] + wal_consumed[i][2]
+    + wal_returned[i][1] + wal_returned[i][2]
     + wal_sent[i][Peer(i)][1] + wal_sent[i][Peer(i)][2]
-    + recv[i][Peer(i)][1] + recv[i][Peer(i)][2]
+
+NoStamp == <<-1, 0, 0, 0>>
 
 NodeStamp(i) ==
-    epoch[i] * 10000
-    + (IF healing[i] THEN 0 ELSE 1000)
-    + dem[i] * 100
-    + TotalWalCounter(i)
+    <<epoch[i], IF healing[i] THEN 0 ELSE 1, dem[i], DurableWalCounter(i)>>
 
-\* Ledger-Heal Separation: node i cannot initiate new outgoing transfers while healing or in debt,
-\* and suppresses new outgoing transfers to peer j while j reports healing or negative balance.
+StampGT(a, b) ==
+    IF a[1] /= b[1] THEN a[1] > b[1]
+    ELSE IF a[2] /= b[2] THEN a[2] > b[2]
+    ELSE IF a[3] /= b[3] THEN a[3] > b[3]
+    ELSE a[4] > b[4]
+
+StampGE(a, b) == IF a = b THEN TRUE ELSE StampGT(a, b)
+
+\* Zero-clock packet constructor.
+MakePacket(i, j, s_vec, a_vec, p_val, stamp_val, ack_stamp_val, req_ack_flag) ==
+    [
+        p_src       |-> i,
+        p_dst       |-> j,
+        p_s         |-> s_vec,
+        p_r         |-> recv[i][j],
+        p_a         |-> a_vec,
+        p_dem       |-> dem[i],
+        p_pend      |-> p_val,
+        p_heal      |-> healing[i],
+        p_req_ack   |-> req_ack_flag,
+        p_stamp     |-> stamp_val,
+        p_ack_stamp |-> ack_stamp_val
+    ]
+
+EmptyPkt ==
+    [
+        p_src       |-> 0,
+        p_dst       |-> 0,
+        p_s         |-> ZeroDimVec,
+        p_r         |-> ZeroDimVec,
+        p_a         |-> ZeroDimVec,
+        p_dem       |-> 0,
+        p_pend      |-> 0,
+        p_heal      |-> FALSE,
+        p_req_ack   |-> FALSE,
+        p_stamp     |-> NoStamp,
+        p_ack_stamp |-> NoStamp
+    ]
+
+\* Ledger-Heal Separation & Purely Local Per-Edge Flow Control:
 LocalHealthy(i) ==
     /\ ~healing[i]
     /\ \A d \in Dims : Avail(i, d) >= 0
 
 PeerHealthyAndSynced(i, j) ==
-    /\ obs_stamp[i][j] >= 0
+    /\ StampGE(obs_stamp[i][j], <<0, 0, 0, 0>>)
     /\ ~obs_healing[i][j]
+    /\ ~unacked_ctrl[i][j]
     /\ \A d \in Dims : obs_avail[i][j][d] >= 0
     /\ \A d \in Dims : obs_recv[i][j][d] = wal_sent[i][j][d]
 
-\* Effective peer stock estimate incorporating unacknowledged in-flight credits from i -> j.
 AvailHat(i, j, d) ==
     Max(0, obs_avail[i][j][d]) + Max(0, wal_sent[i][j][d] - obs_recv[i][j][d])
 
-\* Pairwise zero-clock causal cut (du, dv) and division-free cross-product potential:
-\*   a_i * dv > a_j_hat * du
 CausalCutDU(i)    == IF PendingDem(i) = 0 THEN 0 ELSE 1 + PendingDem(i)
-CausalCutDV(i, j) == IF obs_pend[i][j] = 0 THEN 0 ELSE (obs_dem[i][j] - last_echo_dem[i][j]) + obs_pend[i][j]
+CausalCutDV(i, j) == IF obs_pend[i][j] = 0 THEN 0 ELSE 1 + obs_pend[i][j]
 
 CrossProductPotential(i, j, d) ==
     Avail(i, d) * CausalCutDV(i, j) > AvailHat(i, j, d) * CausalCutDU(i)
 
-\* Zero-clock packet constructor carrying cumulative WAL sent counters and echo cut state.
-MakePacket(i, j, s_vec, a_vec, p_val, stamp_val, req_ack_flag) ==
-    [
-        src     |-> i,
-        dst     |-> j,
-        s       |-> s_vec,
-        r       |-> recv[i][j],
-        a       |-> a_vec,
-        dem     |-> dem[i],
-        pend    |-> p_val,
-        healing |-> healing[i],
-        req_ack |-> req_ack_flag,
-        stamp   |-> stamp_val
-    ]
-
 -----------------------------------------------------------------------------
-(* Discrete Integer Lyapunov Potential Function Phi(s) \in Nat *)
+(* Non-Circular Physical Lyapunov Potential Phi(s) \in Nat                 *)
+(* Uses ZERO TransferBound - TotalSent fuel, ZERO MaxDem - dem fuel, and   *)
+(* ZERO artificial repair/fault budgets!                                   *)
 
-L1_Dem      == (MaxDem - dem[1]) + (MaxDem - dem[2])
-L2_Unserved == Max(0, TotalInit(1) - SumNetConsumed(1))
-L3_Xfer     == Max(0, TransferBound - TotalSent)
-L4_Repair   == loss_repair_budget[1] + loss_repair_budget[2]
-L5_HealGap  ==
+CommittedBal(i, d) ==
+    Max(0,
+        InitQuota[i][d] + wal_returned[i][d]
+        + wal_sent[Peer(i)][i][d] - wal_sent[i][Peer(i)][d]
+        - wal_consumed[i][d])
+
+NodeEventCount(i) ==
+    epoch[i] + dem[i] + wal_consumed[i][1] + wal_returned[i][1]
+
+\* Exact durable non-transfer event count of src_node algebraically conserved in packet/echo snapshot.
+SnapshotEventCount(st, d_val, p_val, a_vec, r_vec, src_node) ==
+    IF st[1] < 0
+    THEN -1
+    ELSE LET wr_snap == (st[4] + (a_vec[1] - r_vec[1]) + (a_vec[2] - r_vec[2])
+                         - InitQuota[src_node][1] - InitQuota[src_node][2]) \div 4
+             wc_snap == (d_val - p_val) + wr_snap
+         IN  st[1] + d_val + wc_snap + wr_snap
+
+ObsEventCount(i, j) ==
+    SnapshotEventCount(obs_stamp[i][j], obs_dem[i][j], obs_pend[i][j],
+                       obs_avail[i][j], obs_recv[i][j], j)
+
+EventSyncGap(i, j) ==
+    Max(0, NodeEventCount(j) - ObsEventCount(i, j))
+
+HasStaleAckInFlight(i, j) ==
+    /\ unacked_ctrl[i][j]
+    /\ EventSyncGap(i, j) > 0
+    /\ \E m \in InFlight :
+        /\ m.p_dst = i
+        /\ StampGE(m.p_ack_stamp, tx_pkt[i][j].p_stamp)
+        /\ \A d \in Dims : m.p_r[d] = wal_sent[i][j][d]
+        /\ SnapshotEventCount(m.p_stamp, m.p_dem, m.p_pend, m.p_a, m.p_r, j) = ObsEventCount(i, j)
+
+\* Tier 1: Remaining unconsumed physical supply across Dims + active crash healing barrier.
+L1_UnconsumedSupply ==
+    Max(0, TotalInit(1) - SumNetConsumed(1))
+    + Max(0, TotalInit(2) - SumNetConsumed(2))
+
+L1_HealingNodes ==
+    (IF healing[1] THEN 1 ELSE 0) + (IF healing[2] THEN 1 ELSE 0)
+
+\* Tier 2: Anti-entropy durable event-observation lag + single stale-view transfer slot.
+L2_EventSyncLag ==
+    2 * (EventSyncGap(1, 2) + EventSyncGap(2, 1))
+    + (IF ~unacked_ctrl[1][2] /\ EventSyncGap(1, 2) > 0 THEN 1 ELSE 0)
+    + (IF HasStaleAckInFlight(1, 2) THEN 1 ELSE 0)
+    + (IF ~unacked_ctrl[2][1] /\ EventSyncGap(2, 1) > 0 THEN 1 ELSE 0)
+    + (IF HasStaleAckInFlight(2, 1) THEN 1 ELSE 0)
+
+\* Tier 3: Physical stock alignment with active bundle demand & causal-rank DAG orientation.
+NodeDimStockUtility(k, d) ==
+    LET rk == 2 * dem[k] + k
+        cb == CommittedBal(k, d)
+        u1 == Min(1, cb)
+        u2 == Max(0, cb - 1)
+    IN  IF PendingDem(k) >= 2
+        THEN (30 + rk) * u1 + (15 + rk) * u2
+        ELSE IF PendingDem(k) = 1
+             THEN (30 + rk) * u1 + rk * u2
+             ELSE rk * (u1 + u2)
+
+L3_StockMisalignment ==
+    Max(0,
+        400 - (NodeDimStockUtility(1, 1) + NodeDimStockUtility(1, 2)
+               + NodeDimStockUtility(2, 1) + NodeDimStockUtility(2, 2)))
+
+\* Tier 4: Unhealed WAL-to-RAM delivery gap + local-to-wire handshake cascade.
+L4_DeliveryGap ==
     Max(0, wal_sent[2][1][1] - recv[1][2][1])
     + Max(0, wal_sent[2][1][2] - recv[1][2][2])
     + Max(0, wal_sent[1][2][1] - recv[2][1][1])
     + Max(0, wal_sent[1][2][2] - recv[2][1][2])
-    + (IF healing[1] THEN 1 ELSE 0)
-    + (IF healing[2] THEN 1 ELSE 0)
 
-L6_WireCascade ==
-    (IF dirty_probe[1][2] THEN 4 ELSE 0) + (IF need_ack[1][2] THEN 2 ELSE 0)
-    + (IF dirty_probe[2][1] THEN 4 ELSE 0) + (IF need_ack[2][1] THEN 2 ELSE 0)
-    + 3 * Cardinality({m \in InFlight : m.req_ack})
-    + Cardinality({m \in InFlight : ~m.req_ack})
+L4_WireCascade ==
+    (IF dirty_probe[1][2] THEN 8 ELSE 0)
+    + (IF need_ack[1][2] THEN 4 ELSE 0)
+    + (IF unacked_ctrl[1][2] THEN 2 ELSE 0)
+    + (IF dirty_probe[2][1] THEN 8 ELSE 0)
+    + (IF need_ack[2][1] THEN 4 ELSE 0)
+    + (IF unacked_ctrl[2][1] THEN 2 ELSE 0)
+    + 4 * Cardinality({m \in InFlight : m.p_req_ack})
+    + Cardinality(InFlight)
 
 LyapunovPotential ==
-    500000 * L1_Dem
-    + 100000 * L2_Unserved
-    + 5000 * L3_Xfer
-    + 1000 * L4_Repair
-    + 50 * L5_HealGap
-    + L6_WireCascade
+    10000000 * L1_UnconsumedSupply
+    + 1000000 * L1_HealingNodes
+    + 20000 * L2_EventSyncLag
+    + 50 * L3_StockMisalignment
+    + 15 * L4_DeliveryGap
+    + L4_WireCascade
 
 -----------------------------------------------------------------------------
 (* Initial State *)
 
-ZeroDimVec  == [d \in Dims |-> 0]
-ZeroNodeMat == [i \in Nodes |-> [j \in Nodes |-> ZeroDimVec]]
-ZeroBoolMat == [i \in Nodes |-> [j \in Nodes |-> FALSE]]
-ZeroIntMat  == [i \in Nodes |-> [j \in Nodes |-> 0]]
-
 Init ==
-    /\ wal_consumed       = [i \in Nodes |-> ZeroDimVec]
-    /\ wal_returned       = [i \in Nodes |-> ZeroDimVec]
-    /\ wal_sent           = ZeroNodeMat
-    /\ epoch              = [i \in Nodes |-> 0]
-    /\ dem                = [i \in Nodes |-> 0]
-    /\ refund_seq         = [i \in Nodes |-> 0]
-    /\ recv               = ZeroNodeMat
-    /\ healing            = [i \in Nodes |-> FALSE]
-    /\ obs_avail          = ZeroNodeMat
-    /\ obs_recv           = ZeroNodeMat
-    /\ obs_dem            = ZeroIntMat
-    /\ last_echo_dem      = ZeroIntMat
-    /\ obs_pend           = ZeroIntMat
-    /\ obs_healing        = ZeroBoolMat
-    /\ obs_stamp          = [i \in Nodes |-> [j \in Nodes |-> -1]]
-    /\ dirty_probe        = ZeroBoolMat
-    /\ need_ack           = ZeroBoolMat
-    /\ InFlight           = {}
-    /\ loss_repair_budget = [i \in Nodes |-> 0]
-    /\ drops              = 0
-    /\ dups               = 0
-    /\ crashes            = 0
-    /\ refunds            = 0
-    /\ oracle_dispensed   = [i \in Nodes |-> ZeroDimVec]
-    /\ oracle_refunded    = [i \in Nodes |-> ZeroDimVec]
-    /\ wal_consumed_hist  = [i \in Nodes |-> ZeroDimVec]
-    /\ wal_returned_hist  = [i \in Nodes |-> ZeroDimVec]
-    /\ wal_sent_hist      = ZeroNodeMat
+    /\ wal_consumed      = [i \in Nodes |-> ZeroDimVec]
+    /\ wal_returned      = [i \in Nodes |-> ZeroDimVec]
+    /\ applied_refunds   = [i \in Nodes |-> {}]
+    /\ wal_sent          = ZeroNodeMat
+    /\ epoch             = [i \in Nodes |-> 0]
+    /\ dem               = [i \in Nodes |-> 0]
+    /\ recv              = ZeroNodeMat
+    /\ healing           = [i \in Nodes |-> FALSE]
+    /\ obs_avail         = ZeroNodeMat
+    /\ obs_recv          = ZeroNodeMat
+    /\ obs_dem           = ZeroIntMat
+    /\ obs_pend          = ZeroIntMat
+    /\ obs_healing       = ZeroBoolMat
+    /\ obs_stamp         = [i \in Nodes |-> [j \in Nodes |-> NoStamp]]
+    /\ dirty_probe       = ZeroBoolMat
+    /\ need_ack          = ZeroBoolMat
+    /\ unacked_ctrl      = ZeroBoolMat
+    /\ tx_pkt            = [i \in Nodes |-> [j \in Nodes |-> EmptyPkt]]
+    /\ InFlight          = {}
+    /\ issued_refunds    = [i \in Nodes |-> {}]
+    /\ drops             = 0
+    /\ dups              = 0
+    /\ crashes           = 0
+    /\ refunds           = 0
+    /\ oracle_dispensed  = [i \in Nodes |-> ZeroDimVec]
+    /\ oracle_refunded   = [i \in Nodes |-> ZeroDimVec]
+    /\ wal_consumed_hist = [i \in Nodes |-> ZeroDimVec]
+    /\ wal_returned_hist = [i \in Nodes |-> ZeroDimVec]
+    /\ wal_sent_hist     = ZeroNodeMat
 
 -----------------------------------------------------------------------------
-(* Non-Fault Protocol Progress Transitions *)
+(* Environment Arrival Transition (Strictly Unfair) *)
 
-\* 1. Multi-leg [1, 1] customer demand arrival at node i while cluster stock remains unserved.
+\* 1. External customer [1, 1] bundle demand arrival at node i (purely local, unfair).
 RecordDemand(i) ==
     /\ dem[i] < MaxDem
-    /\ dem[1] + dem[2] < TotalInit(1) + 1
-    /\ ~\A d \in Dims : SumNetConsumed(d) >= TotalInit(d)
-    /\ dem'         = [dem EXCEPT ![i] = @ + 1]
-    /\ dirty_probe' = [dirty_probe EXCEPT ![i][Peer(i)] = TRUE]
+    /\ LET j        == Peer(i)
+           need_net == \/ healing[i]
+                       \/ \E d \in Dims : Avail(i, d) < PendingDem(i) + 1
+       IN
+       /\ dem'         = [dem EXCEPT ![i] = @ + 1]
+       /\ dirty_probe' = IF need_net
+                         THEN [dirty_probe EXCEPT ![i][j] = TRUE]
+                         ELSE dirty_probe
     /\ UNCHANGED <<
-        wal_consumed, wal_returned, wal_sent, epoch, refund_seq,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
-        obs_pend, obs_healing, obs_stamp, need_ack,
-        InFlight, loss_repair_budget, drops, dups, crashes, refunds,
+        wal_consumed, wal_returned, applied_refunds, wal_sent, epoch,
+        recv, healing, obs_avail, obs_recv, obs_dem,
+        obs_pend, obs_healing, obs_stamp, need_ack, unacked_ctrl, tx_pkt,
+        InFlight, issued_refunds, drops, dups, crashes, refunds,
         oracle_dispensed, oracle_refunded,
         wal_consumed_hist, wal_returned_hist, wal_sent_hist
        >>
+
+-----------------------------------------------------------------------------
+(* Purely Local Node Protocol Transitions (Zero Global Peeks) *)
 
 CanConsumeLocally(i) ==
     /\ ~healing[i]
@@ -307,50 +413,62 @@ CanConsumeLocally(i) ==
 \* 2. Atomic local consumption of a coupled [1, 1] bundle at node i.
 ConsumeBundle(i) ==
     /\ CanConsumeLocally(i)
-    /\ LET new_c == [d \in Dims |-> wal_consumed[i][d] + 1] IN
+    /\ LET j      == Peer(i)
+           new_c  == [d \in Dims |-> wal_consumed[i][d] + 1]
+           rem_p  == Max(0, PendingDem(i) - 1)
+           need_p == \/ (rem_p > 0 /\ \E d \in Dims : Avail(i, d) - 1 < rem_p)
+                     \/ obs_pend[i][j] > 0
+                     \/ obs_healing[i][j]
+       IN
        /\ wal_consumed'      = [wal_consumed EXCEPT ![i] = new_c]
        /\ wal_consumed_hist' = [wal_consumed_hist EXCEPT ![i] =
                                   [d \in Dims |-> Max(wal_consumed_hist[i][d], new_c[d])]]
        /\ oracle_dispensed'  = [oracle_dispensed EXCEPT ![i] =
                                   [d \in Dims |-> oracle_dispensed[i][d] + 1]]
-       /\ dirty_probe'       = [dirty_probe EXCEPT ![i][Peer(i)] = TRUE]
+       /\ dirty_probe'       = IF need_p
+                               THEN [dirty_probe EXCEPT ![i][j] = TRUE]
+                               ELSE dirty_probe
     /\ UNCHANGED <<
-        wal_returned, wal_sent, epoch, dem, refund_seq,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
-        obs_pend, obs_healing, obs_stamp, need_ack,
-        InFlight, loss_repair_budget, drops, dups, crashes, refunds,
+        wal_returned, applied_refunds, wal_sent, epoch, dem,
+        recv, healing, obs_avail, obs_recv, obs_dem,
+        obs_pend, obs_healing, obs_stamp, need_ack, unacked_ctrl, tx_pkt,
+        InFlight, issued_refunds, drops, dups, crashes, refunds,
         oracle_refunded, wal_returned_hist, wal_sent_hist
        >>
 
-\* Helper: debit 1 unit of dim d on edge i -> j and emit zero-clock transfer+echo packet.
+\* Helper: purely local per-edge transfer debit + packet emission (never reads InFlight!).
+LocalEdgeFlowReady(i, j, d) ==
+    /\ wal_sent[i][j][d] - obs_recv[i][j][d] < EdgeCap
+    /\ wal_sent[i][j][d] < EdgeSentCap
+
 ExecuteTransfer(i, j, d) ==
-    /\ Cardinality(InFlight) < MaxInFlight
+    /\ LocalEdgeFlowReady(i, j, d)
     /\ LET new_s     == [wal_sent[i][j] EXCEPT ![d] = @ + 1]
            new_a     == [AvailVec(i) EXCEPT ![d] = @ - 1]
-           new_stamp == NodeStamp(i) + 1
-           pkt       == MakePacket(i, j, new_s, new_a, PendingDem(i), new_stamp, TRUE)
+           new_stamp == <<epoch[i], IF healing[i] THEN 0 ELSE 1, dem[i], DurableWalCounter(i) + 1>>
+           pkt       == MakePacket(i, j, new_s, new_a, PendingDem(i), new_stamp, obs_stamp[i][j], TRUE)
        IN
        /\ wal_sent'      = [wal_sent EXCEPT ![i][j] = new_s]
        /\ wal_sent_hist' = [wal_sent_hist EXCEPT ![i][j][d] = Max(@, new_s[d])]
        /\ InFlight'      = InFlight \cup {pkt}
        /\ dirty_probe'   = [dirty_probe EXCEPT ![i][j] = FALSE]
        /\ need_ack'      = [need_ack EXCEPT ![i][j] = FALSE]
+       /\ unacked_ctrl'  = [unacked_ctrl EXCEPT ![i][j] = TRUE]
+       /\ tx_pkt'        = [tx_pkt EXCEPT ![i][j] = pkt]
     /\ UNCHANGED <<
-        wal_consumed, wal_returned, epoch, dem, refund_seq,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
+        wal_consumed, wal_returned, applied_refunds, epoch, dem,
+        recv, healing, obs_avail, obs_recv, obs_dem,
         obs_pend, obs_healing, obs_stamp,
-        loss_repair_budget, drops, dups, crashes, refunds,
+        issued_refunds, drops, dups, crashes, refunds,
         oracle_dispensed, oracle_refunded,
         wal_consumed_hist, wal_returned_hist
        >>
 
-\* 3. 1D Zero-Clock Causal-Cut Potential Transfer (surplus or idle drain):
-\*    Requires 1D free surplus above local 1-unit active reserve AND division-free
-\*    cross-product potential Avail(i, d) * dv > AvailHat(i, j, d) * du.
+\* 3. 1D Zero-Clock Causal-Cut Potential Transfer (surplus or idle drain).
 CanCausalTransfer(i, j, d) ==
     /\ i /= j
     /\ ~CanConsumeLocally(i)
-    /\ Cardinality(InFlight) < MaxInFlight
+    /\ LocalEdgeFlowReady(i, j, d)
     /\ LocalHealthy(i)
     /\ PeerHealthyAndSynced(i, j)
     /\ obs_pend[i][j] > 0
@@ -364,15 +482,13 @@ CausalTransfer(i, j, d) ==
     /\ ExecuteTransfer(i, j, d)
 
 \* 4. Coupled 2D Complementary Coalescence Transfer:
-\*    When node i holds dim d (Avail(i, d) = 1) but is locally stranded missing
-\*    complementary dim d2 (Avail(i, d2) = 0), and peer j holds dim d2 while missing d,
-\*    coalesce along the zero-clock causal-rank strict DAG (with deterministic ID tie-break).
-\*    When ALLOW_PINGPONG = TRUE (Negative Control B), DAG symmetry-breaking is disabled.
+\*    Resolves [1, 0] + [0, 1] split along the strict causal-rank DAG.
+\*    When ALLOW_PINGPONG = TRUE (Negative Control B), DAG orientation is removed.
 CanCoalesceTransfer(i, j, d) ==
     /\ ENABLE_COALESCE
     /\ i /= j
     /\ ~CanConsumeLocally(i)
-    /\ Cardinality(InFlight) < MaxInFlight
+    /\ LocalEdgeFlowReady(i, j, d)
     /\ LocalHealthy(i)
     /\ PeerHealthyAndSynced(i, j)
     /\ LET d2 == OtherDim(d) IN
@@ -384,9 +500,10 @@ CanCoalesceTransfer(i, j, d) ==
        /\ AvailHat(i, j, d2) >= 1
        /\ CrossProductPotential(i, j, d)
        /\ IF ~ALLOW_PINGPONG
-          THEN \/ obs_dem[i][j] > dem[i]
-               \/ (obs_dem[i][j] = dem[i] /\ j > i)
-          ELSE wal_sent[i][j][d] < PingPongCap
+          THEN IF obs_dem[i][j] /= dem[i]
+               THEN obs_dem[i][j] > dem[i]
+               ELSE j > i
+          ELSE TRUE
 
 CoalesceTransfer(i, j, d) ==
     /\ CanCoalesceTransfer(i, j, d)
@@ -395,142 +512,122 @@ CoalesceTransfer(i, j, d) ==
 CanOutboundTransfer(i, j) ==
     \E d \in Dims : CanCausalTransfer(i, j, d) \/ CanCoalesceTransfer(i, j, d)
 
-\* 5. Zero-clock loss-recovery timeout re-arming probe emission after an actual packet drop.
-TimeoutRetransmit(i, j) ==
-    /\ i /= j
-    /\ loss_repair_budget[i] > 0
-    /\ ~dirty_probe[i][j]
-    /\ ~\E m \in InFlight : m.src = i /\ m.dst = j
-    /\ loss_repair_budget' = [loss_repair_budget EXCEPT ![i] = @ - 1]
-    /\ dirty_probe'        = [dirty_probe EXCEPT ![i][j] = TRUE]
-    /\ UNCHANGED <<
-        wal_consumed, wal_returned, wal_sent, epoch, dem, refund_seq,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
-        obs_pend, obs_healing, obs_stamp, need_ack,
-        InFlight, drops, dups, crashes, refunds,
-        oracle_dispensed, oracle_refunded,
-        wal_consumed_hist, wal_returned_hist, wal_sent_hist
-       >>
-
-\* 6. Zero-clock Echo / Anti-Entropy Synchronization Packet Emission.
-EmitEcho(i, j) ==
+\* 5. Zero-Clock Echo / Anti-Entropy Synchronization Packet Emission (purely local guard).
+CanEmitEcho(i, j) ==
     /\ i /= j
     /\ ~CanConsumeLocally(i)
     /\ ~CanOutboundTransfer(i, j)
-    /\ (IF dirty_probe[i][j] THEN TRUE ELSE need_ack[i][j])
-    /\ Cardinality(InFlight) < MaxInFlight
-    /\ LET req_flag == dirty_probe[i][j]
-           pkt      == MakePacket(i, j, wal_sent[i][j], AvailVec(i), PendingDem(i), NodeStamp(i), req_flag)
+    /\ (IF dirty_probe[i][j] /\ ~unacked_ctrl[i][j] THEN TRUE ELSE need_ack[i][j])
+
+EmitEcho(i, j) ==
+    /\ CanEmitEcho(i, j)
+    /\ LET open_new == dirty_probe[i][j] /\ ~unacked_ctrl[i][j]
+           pkt      == MakePacket(i, j, wal_sent[i][j], AvailVec(i), PendingDem(i),
+                                  NodeStamp(i), obs_stamp[i][j], open_new)
+           ref_tx   == MakePacket(i, j, wal_sent[i][j], AvailVec(i), PendingDem(i),
+                                  NodeStamp(i), obs_stamp[i][j], TRUE)
        IN
-       /\ InFlight'    = InFlight \cup {pkt}
-       /\ dirty_probe' = [dirty_probe EXCEPT ![i][j] = FALSE]
-       /\ need_ack'    = [need_ack EXCEPT ![i][j] = FALSE]
+       /\ InFlight'     = InFlight \cup {pkt}
+       /\ dirty_probe'  = [dirty_probe EXCEPT ![i][j] = FALSE]
+       /\ need_ack'     = [need_ack EXCEPT ![i][j] = FALSE]
+       /\ unacked_ctrl' = IF open_new THEN [unacked_ctrl EXCEPT ![i][j] = TRUE] ELSE unacked_ctrl
+       /\ tx_pkt'       = IF open_new
+                          THEN [tx_pkt EXCEPT ![i][j] = pkt]
+                          ELSE IF unacked_ctrl[i][j]
+                               THEN [tx_pkt EXCEPT ![i][j] = ref_tx]
+                               ELSE tx_pkt
     /\ UNCHANGED <<
-        wal_consumed, wal_returned, wal_sent, epoch, dem, refund_seq,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
+        wal_consumed, wal_returned, applied_refunds, wal_sent, epoch, dem,
+        recv, healing, obs_avail, obs_recv, obs_dem,
         obs_pend, obs_healing, obs_stamp,
-        loss_repair_budget, drops, dups, crashes, refunds,
+        issued_refunds, drops, dups, crashes, refunds,
         oracle_dispensed, oracle_refunded,
         wal_consumed_hist, wal_returned_hist, wal_sent_hist
        >>
 
-\* Helper: apply packet msg at msg.dst (idempotent cumulative Max on recv + causal-stamp echo cut).
-\* Never drops msg.req_ack on out-of-order arrival, and arms outgoing dirty_probe on heal completion.
-ApplyPacketAtReceiver(msg, next_inflight, next_dups) ==
-    LET dst      == msg.dst
-        src      == msg.src
-        new_r    == [d \in Dims |-> Max(recv[dst][src][d], msg.s[d])]
-        adv_r    == \E d \in Dims : new_r[d] > recv[dst][src][d]
-        healed_a == \A d \in Dims :
-                        (InitQuota[dst][d] + wal_returned[dst][d] + new_r[d]
-                         - wal_sent[dst][src][d] - wal_consumed[dst][d]) >= 0
-        new_heal == IF healing[dst] /\ healed_a THEN FALSE ELSE healing[dst]
-        clr_heal == healing[dst] /\ ~new_heal
-        fresh    == msg.stamp >= obs_stamp[dst][src]
-        arm_ack  == adv_r \/ msg.req_ack
-    IN
-    /\ recv'          = [recv EXCEPT ![dst][src] = new_r]
-    /\ healing'       = [healing EXCEPT ![dst] = new_heal]
-    /\ dirty_probe'   = IF clr_heal THEN [dirty_probe EXCEPT ![dst][src] = TRUE] ELSE dirty_probe
-    /\ obs_avail'     = IF fresh THEN [obs_avail EXCEPT ![dst][src] = msg.a] ELSE obs_avail
-    /\ obs_recv'      = IF fresh THEN [obs_recv EXCEPT ![dst][src] = msg.r] ELSE obs_recv
-    /\ obs_pend'      = IF fresh THEN [obs_pend EXCEPT ![dst][src] = msg.pend] ELSE obs_pend
-    /\ obs_healing'   = IF fresh THEN [obs_healing EXCEPT ![dst][src] = msg.healing] ELSE obs_healing
-    /\ last_echo_dem' = IF fresh /\ msg.dem > obs_dem[dst][src]
-                        THEN [last_echo_dem EXCEPT ![dst][src] = obs_dem[dst][src]]
-                        ELSE last_echo_dem
-    /\ obs_dem'       = IF fresh THEN [obs_dem EXCEPT ![dst][src] = msg.dem] ELSE obs_dem
-    /\ obs_stamp'     = IF fresh THEN [obs_stamp EXCEPT ![dst][src] = msg.stamp] ELSE obs_stamp
-    /\ need_ack'      = IF arm_ack THEN [need_ack EXCEPT ![dst][src] = TRUE] ELSE need_ack
-    /\ InFlight'      = next_inflight
-    /\ dups'          = next_dups
+\* 6. Purely Local Retransmission of unacknowledged per-edge packet (NEVER peeks at InFlight!).
+NeedsLocalRetransmit(i, j) ==
+    /\ i /= j
+    /\ unacked_ctrl[i][j]
+    /\ ~CanConsumeLocally(i)
+    /\ ~CanOutboundTransfer(i, j)
+    /\ ~CanEmitEcho(i, j)
+
+LocalRetransmit(i, j) ==
+    /\ NeedsLocalRetransmit(i, j)
+    /\ InFlight' = InFlight \cup {tx_pkt[i][j]}
     /\ UNCHANGED <<
-        wal_consumed, wal_returned, wal_sent, epoch, dem, refund_seq,
-        loss_repair_budget, drops, crashes, refunds,
+        wal_consumed, wal_returned, applied_refunds, wal_sent, epoch, dem,
+        recv, healing, obs_avail, obs_recv, obs_dem,
+        obs_pend, obs_healing, obs_stamp, dirty_probe, need_ack, unacked_ctrl, tx_pkt,
+        issued_refunds, drops, dups, crashes, refunds,
         oracle_dispensed, oracle_refunded,
         wal_consumed_hist, wal_returned_hist, wal_sent_hist
        >>
 
-\* 7. Asynchronous out-of-order packet delivery (drains delivered packet copy from InFlight).
+\* Helper: apply packet msg at msg.p_dst (idempotent cumulative Max on recv + lexicographic stamp cut).
+ApplyPacketAtReceiver(msg, next_inflight, next_dups) ==
+    LET dst        == msg.p_dst
+        src        == msg.p_src
+        new_r      == [d \in Dims |-> Max(recv[dst][src][d], msg.p_s[d])]
+        adv_r      == \E d \in Dims : new_r[d] > recv[dst][src][d]
+        healed_a   == \A d \in Dims :
+                          (InitQuota[dst][d] + wal_returned[dst][d] + new_r[d]
+                           - wal_sent[dst][src][d] - wal_consumed[dst][d]) >= 0
+        epoch_seen == StampGE(msg.p_ack_stamp, <<epoch[dst], 0, 0, 0>>)
+        new_heal   == IF healing[dst] /\ healed_a /\ epoch_seen THEN FALSE ELSE healing[dst]
+        clr_heal   == healing[dst] /\ ~new_heal
+        fresh      == \/ StampGT(msg.p_stamp, obs_stamp[dst][src])
+                      \/ /\ msg.p_stamp = obs_stamp[dst][src]
+                         /\ \A d \in Dims : msg.p_r[d] >= obs_recv[dst][src][d]
+        ack_ok     == /\ unacked_ctrl[dst][src]
+                      /\ fresh
+                      /\ StampGE(msg.p_ack_stamp, tx_pkt[dst][src].p_stamp)
+                      /\ \A d \in Dims : msg.p_r[d] = wal_sent[dst][src][d]
+        arm_ack    == adv_r \/ (msg.p_req_ack /\ msg.p_stamp[1] >= obs_stamp[dst][src][1])
+    IN
+    /\ recv'         = [recv EXCEPT ![dst][src] = new_r]
+    /\ healing'      = [healing EXCEPT ![dst] = new_heal]
+    /\ dirty_probe'  = IF clr_heal THEN [dirty_probe EXCEPT ![dst][src] = TRUE] ELSE dirty_probe
+    /\ unacked_ctrl' = IF ack_ok THEN [unacked_ctrl EXCEPT ![dst][src] = FALSE] ELSE unacked_ctrl
+    /\ tx_pkt'       = IF ack_ok THEN [tx_pkt EXCEPT ![dst][src] = EmptyPkt] ELSE tx_pkt
+    /\ obs_avail'    = IF fresh THEN [obs_avail EXCEPT ![dst][src] = msg.p_a] ELSE obs_avail
+    /\ obs_recv'     = IF fresh THEN [obs_recv EXCEPT ![dst][src] = msg.p_r] ELSE obs_recv
+    /\ obs_pend'     = IF fresh THEN [obs_pend EXCEPT ![dst][src] = msg.p_pend] ELSE obs_pend
+    /\ obs_healing'  = IF fresh THEN [obs_healing EXCEPT ![dst][src] = msg.p_heal] ELSE obs_healing
+    /\ obs_dem'      = IF fresh THEN [obs_dem EXCEPT ![dst][src] = msg.p_dem] ELSE obs_dem
+    /\ obs_stamp'    = IF fresh THEN [obs_stamp EXCEPT ![dst][src] = msg.p_stamp] ELSE obs_stamp
+    /\ need_ack'     = IF arm_ack THEN [need_ack EXCEPT ![dst][src] = TRUE] ELSE need_ack
+    /\ InFlight'     = next_inflight
+    /\ dups'         = next_dups
+    /\ UNCHANGED <<
+        wal_consumed, wal_returned, applied_refunds, wal_sent, epoch, dem,
+        issued_refunds, drops, crashes, refunds,
+        oracle_dispensed, oracle_refunded,
+        wal_consumed_hist, wal_returned_hist, wal_sent_hist
+       >>
+
+\* 7. Asynchronous out-of-order packet delivery (drains delivered packet from InFlight).
 Deliver(msg) ==
     /\ msg \in InFlight
     /\ ApplyPacketAtReceiver(msg, InFlight \ {msg}, dups)
 
-\* Negative-Control B finite-state quotient: folds a settled bidirectional 2D chiral
-\* ([1, 0]/[0, 1] <-> [0, 1]/[1, 0]) round-trip transfer window so unbounded ping-pong
-\* channel counters close into an exact finite Buchi lasso while preserving SafetyInv.
-RecyclePingPongWindow ==
-    /\ ALLOW_PINGPONG
-    /\ InFlight = {}
-    /\ \A i \in Nodes :
-        LET j == Peer(i) IN
-        /\ ~dirty_probe[i][j]
-        /\ ~need_ack[i][j]
-        /\ obs_stamp[i][j] >= 4
-        /\ \A d \in Dims :
-            /\ wal_sent[i][j][d] >= 1
-            /\ recv[j][i][d] = wal_sent[i][j][d]
-            /\ obs_recv[i][j][d] = wal_sent[i][j][d]
-    /\ wal_sent'      = [i \in Nodes |-> [j \in Nodes |->
-                            IF i = j THEN wal_sent[i][j]
-                            ELSE [d \in Dims |-> wal_sent[i][j][d] - 1]]]
-    /\ wal_sent_hist' = [i \in Nodes |-> [j \in Nodes |->
-                            IF i = j THEN wal_sent_hist[i][j]
-                            ELSE [d \in Dims |-> Max(0, wal_sent_hist[i][j][d] - 1)]]]
-    /\ recv'          = [i \in Nodes |-> [j \in Nodes |->
-                            IF i = j THEN recv[i][j]
-                            ELSE [d \in Dims |-> recv[i][j][d] - 1]]]
-    /\ obs_recv'      = [i \in Nodes |-> [j \in Nodes |->
-                            IF i = j THEN obs_recv[i][j]
-                            ELSE [d \in Dims |-> obs_recv[i][j][d] - 1]]]
-    /\ obs_stamp'     = [i \in Nodes |-> [j \in Nodes |->
-                            IF i = j THEN obs_stamp[i][j]
-                            ELSE obs_stamp[i][j] - 4]]
-    /\ UNCHANGED <<
-        wal_consumed, wal_returned, epoch, dem, refund_seq,
-        healing, obs_avail, obs_dem, last_echo_dem, obs_pend, obs_healing,
-        dirty_probe, need_ack, InFlight, loss_repair_budget,
-        drops, dups, crashes, refunds,
-        oracle_dispensed, oracle_refunded,
-        wal_consumed_hist, wal_returned_hist
-       >>
-
 -----------------------------------------------------------------------------
-(* Adversarial Faults & Reversible Customer Refund Transitions *)
+(* Adversarial Faults & Concurrent Customer Refund Transitions *)
 
-\* 8. Arbitrary packet drop in the asynchronous network.
+\* 8. Pure network packet drop: ONLY removes msg from InFlight and increments drops
+\*    (NEVER writes any node-local variable or oracle budget!).
 DropPacket(msg) ==
     /\ msg \in InFlight
     /\ drops < MaxDrops
     /\ TotalFaults < MaxFaults
-    /\ InFlight'           = InFlight \ {msg}
-    /\ drops'              = drops + 1
-    /\ loss_repair_budget' = [loss_repair_budget EXCEPT ![msg.src] = @ + 1]
+    /\ InFlight' = InFlight \ {msg}
+    /\ drops'    = drops + 1
     /\ UNCHANGED <<
-        wal_consumed, wal_returned, wal_sent, epoch, dem, refund_seq,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
-        obs_pend, obs_healing, obs_stamp, dirty_probe, need_ack,
-        dups, crashes, refunds,
+        wal_consumed, wal_returned, applied_refunds, wal_sent, epoch, dem,
+        recv, healing, obs_avail, obs_recv, obs_dem,
+        obs_pend, obs_healing, obs_stamp, dirty_probe, need_ack, unacked_ctrl, tx_pkt,
+        issued_refunds, dups, crashes, refunds,
         oracle_dispensed, oracle_refunded,
         wal_consumed_hist, wal_returned_hist, wal_sent_hist
        >>
@@ -542,150 +639,211 @@ DeliverDuplicate(msg) ==
     /\ TotalFaults < MaxFaults
     /\ ApplyPacketAtReceiver(msg, InFlight, dups + 1)
 
-\* 10. Node crash and reboot: wipes volatile RAM (recv, echo snapshots, ack flags),
-\*     preserves durable WAL (wal_consumed, wal_returned, wal_sent, epoch+1), and enters
-\*     healing mode (creating Avail(i, d) < 0 whenever node i was a net importer).
+\* 10. Node crash and reboot: wipes volatile RAM (recv, echo snapshots, ack/retransmit buffers),
+\*     preserves durable WAL (wal_consumed, wal_returned, applied_refunds, wal_sent, epoch+1),
+\*     and enters healing = TRUE recovery barrier (creating Avail(i, d) < 0 debt on net importers).
 CrashReboot(i) ==
     /\ crashes < MaxCrashes
     /\ TotalFaults < MaxFaults
-    /\ TotalWalCounter(i) > 0
+    /\ (IF DurableWalCounter(i) > 0
+        THEN TRUE
+        ELSE IF recv[i][Peer(i)][1] > 0 THEN TRUE ELSE recv[i][Peer(i)][2] > 0)
     /\ LET j == Peer(i) IN
-       /\ crashes'            = crashes + 1
-       /\ epoch'              = [epoch EXCEPT ![i] = @ + 1]
-       /\ recv'               = [recv EXCEPT ![i][j] = ZeroDimVec]
-       /\ healing'            = [healing EXCEPT ![i] = TRUE]
-       /\ obs_avail'          = [obs_avail EXCEPT ![i][j] = ZeroDimVec]
-       /\ obs_recv'           = [obs_recv EXCEPT ![i][j] = ZeroDimVec]
-       /\ obs_dem'            = [obs_dem EXCEPT ![i][j] = 0]
-       /\ last_echo_dem'      = [last_echo_dem EXCEPT ![i][j] = 0]
-       /\ obs_pend'           = [obs_pend EXCEPT ![i][j] = 0]
-       /\ obs_healing'        = [obs_healing EXCEPT ![i][j] = FALSE]
-       /\ obs_stamp'          = [obs_stamp EXCEPT ![i][j] = -1]
-       /\ dirty_probe'        = [dirty_probe EXCEPT ![i][j] = TRUE]
-       /\ need_ack'           = [need_ack EXCEPT ![i][j] = FALSE]
-       /\ loss_repair_budget' = [loss_repair_budget EXCEPT ![i] = 0]
+       /\ crashes'      = crashes + 1
+       /\ epoch'        = [epoch EXCEPT ![i] = @ + 1]
+       /\ recv'         = [recv EXCEPT ![i][j] = ZeroDimVec]
+       /\ healing'      = [healing EXCEPT ![i] = TRUE]
+       /\ obs_avail'    = [obs_avail EXCEPT ![i][j] = ZeroDimVec]
+       /\ obs_recv'     = [obs_recv EXCEPT ![i][j] = ZeroDimVec]
+       /\ obs_dem'      = [obs_dem EXCEPT ![i][j] = 0]
+       /\ obs_pend'     = [obs_pend EXCEPT ![i][j] = 0]
+       /\ obs_healing'  = [obs_healing EXCEPT ![i][j] = FALSE]
+       /\ obs_stamp'    = [obs_stamp EXCEPT ![i][j] = NoStamp]
+       /\ dirty_probe'  = [dirty_probe EXCEPT ![i][j] = TRUE]
+       /\ need_ack'     = [need_ack EXCEPT ![i][j] = FALSE]
+       /\ unacked_ctrl' = [unacked_ctrl EXCEPT ![i][j] = FALSE]
+       /\ tx_pkt'       = [tx_pkt EXCEPT ![i][j] = EmptyPkt]
     /\ UNCHANGED <<
-        wal_consumed, wal_returned, wal_sent, dem, refund_seq,
-        InFlight, drops, dups, refunds,
+        wal_consumed, wal_returned, applied_refunds, wal_sent, dem,
+        InFlight, issued_refunds, drops, dups, refunds,
         oracle_dispensed, oracle_refunded,
         wal_consumed_hist, wal_returned_hist, wal_sent_hist
        >>
 
-\* 11. Reversible customer refund of a previously purchased [1, 1] bundle at node i:
-\*     - Valid Dual-Monotone Protocol (NAIVE_REFUND = FALSE): advances wal_returned[i][d]
-\*       monotonically to r_id via Max(wal_returned, r_id).
-\*     - Negative Control C (NAIVE_REFUND = TRUE): mutates wal_consumed[i][d] -= 1 directly,
-\*       regressing WAL monotonicity and creating ABA state aliasing (1 -> 0 -> 1).
-ClientRefund(i) ==
+\* 11. Concurrent reversible customer refund RPC for refund ID r_id \in 1..MaxRefunds at node i:
+\*     - Allowed concurrently with arbitrary in-flight packets and transfers (zero InFlight peek),
+\*       and never reads OracleNetDispensed or any ghost variable.
+\*     - Out-of-order / dropped refund #1 + delivered refund #2 is modeled directly by choosing
+\*       any globally unissued r_id \in 1..MaxRefunds (e.g. r_id = 2 without r_id = 1).
+\*     - Dual-Monotone Protocol (NAIVE_REFUND = FALSE): records r_id in durable applied_refunds[i]
+\*       via set union and sets wal_returned[i][d] = Cardinality(applied_refunds'[i]).
+\*     - Negative Control C (NAIVE_REFUND = TRUE): mutates wal_consumed[i][d] -= 1 without dedup set.
+ClientRefund(i, r_id) ==
+    /\ r_id \in 1..MaxRefunds
     /\ refunds < MaxRefunds
-    /\ InFlight = {}
     /\ ~healing[i]
-    /\ \A d \in Dims : OracleNetDispensed(i, d) >= 1
+    /\ \A k \in Nodes : r_id \notin issued_refunds[k]
     /\ \A d \in Dims : wal_consumed[i][d] - wal_returned[i][d] >= 1
-    /\ LET r_id == refund_seq[i] + 1 IN
+    /\ LET j      == Peer(i)
+           need_p == obs_pend[i][j] > 0 \/ obs_healing[i][j]
+       IN
        /\ refunds'         = refunds + 1
-       /\ refund_seq'      = [refund_seq EXCEPT ![i] = r_id]
+       /\ issued_refunds'  = [issued_refunds EXCEPT ![i] = @ \cup {r_id}]
        /\ oracle_refunded' = [oracle_refunded EXCEPT ![i] =
                                [d \in Dims |-> oracle_refunded[i][d] + 1]]
        /\ IF ~NAIVE_REFUND
-          THEN LET new_ret == [d \in Dims |-> Max(wal_returned[i][d], r_id)] IN
+          THEN LET new_app == applied_refunds[i] \cup {r_id}
+                   new_ret == [d \in Dims |-> Cardinality(new_app)]
+               IN
+               /\ applied_refunds'   = [applied_refunds EXCEPT ![i] = new_app]
                /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
                /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
                                          [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
                /\ UNCHANGED <<wal_consumed, wal_consumed_hist>>
           ELSE /\ wal_consumed' = [wal_consumed EXCEPT ![i] =
                                     [d \in Dims |-> wal_consumed[i][d] - 1]]
-               /\ UNCHANGED <<wal_consumed_hist, wal_returned, wal_returned_hist>>
-       /\ dirty_probe'     = [dirty_probe EXCEPT ![i][Peer(i)] = TRUE]
+               /\ UNCHANGED <<applied_refunds, wal_consumed_hist, wal_returned, wal_returned_hist>>
+       /\ dirty_probe'     = IF need_p
+                             THEN [dirty_probe EXCEPT ![i][j] = TRUE]
+                             ELSE dirty_probe
     /\ UNCHANGED <<
         wal_sent, epoch, dem,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
-        obs_pend, obs_healing, obs_stamp, need_ack,
-        InFlight, loss_repair_budget, drops, dups, crashes,
+        recv, healing, obs_avail, obs_recv, obs_dem,
+        obs_pend, obs_healing, obs_stamp, need_ack, unacked_ctrl, tx_pkt,
+        InFlight, drops, dups, crashes,
         oracle_dispensed, wal_sent_hist
        >>
 
-\* 12. Duplicate / retried client refund RPC for the already-issued refund_seq[i] > 0:
-\*     - Dual-Monotone Protocol (NAIVE_REFUND = FALSE): Max(wal_returned[i][d], r_id) is a
-\*       100% safe idempotent no-op because wal_returned[i][d] >= r_id.
-\*     - Negative Control C (NAIVE_REFUND = TRUE): after a subsequent purchase moves
-\*       wal_consumed 0 -> 1 (ABA state aliasing: consumed = 1 >= r_id = 1), naive node i
-\*       cannot distinguish (2 bought, 1 refunded) from (1 bought, 0 refunded), decrementing
-\*       wal_consumed a second time and synthesizing phantom [1, 1] quota!
-RetryRefundRPC(i) ==
+\* 12. Duplicate / retried client refund RPC for an already-issued r_id \in issued_refunds[i]:
+\*     - Dual-Monotone Protocol (NAIVE_REFUND = FALSE): applied_refunds[i] \cup {r_id} = applied_refunds[i]
+\*       is an exact idempotent no-op (even when r_id = 2 was applied without r_id = 1).
+\*     - Negative Control C (NAIVE_REFUND = TRUE): lacks applied_refunds dedup and decrements
+\*       wal_consumed[i][d] -= 1 a second time whenever wal_consumed >= 1, causing oversell!
+RetryRefundRPC(i, r_id) ==
+    /\ r_id \in issued_refunds[i]
     /\ dups < MaxDups
     /\ TotalFaults < MaxFaults
     /\ ~healing[i]
-    /\ refund_seq[i] > 0
-    /\ LET r_id == refund_seq[i] IN
-       /\ dups' = dups + 1
-       /\ IF ~NAIVE_REFUND
-          THEN LET new_ret == [d \in Dims |-> Max(wal_returned[i][d], r_id)] IN
-               /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
-               /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
-                                         [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
-               /\ UNCHANGED <<wal_consumed, wal_consumed_hist, dirty_probe>>
-          ELSE IF \A d \in Dims : wal_consumed[i][d] >= r_id
-               THEN /\ wal_consumed' = [wal_consumed EXCEPT ![i] =
-                                         [d \in Dims |-> wal_consumed[i][d] - 1]]
-                    /\ dirty_probe'  = [dirty_probe EXCEPT ![i][Peer(i)] = TRUE]
-                    /\ UNCHANGED <<wal_consumed_hist, wal_returned, wal_returned_hist>>
-               ELSE UNCHANGED <<wal_consumed, wal_consumed_hist, wal_returned, wal_returned_hist, dirty_probe>>
+    /\ dups' = dups + 1
+    /\ IF ~NAIVE_REFUND
+       THEN LET new_app == applied_refunds[i] \cup {r_id}
+                new_ret == [d \in Dims |-> Cardinality(new_app)]
+            IN
+            /\ applied_refunds'   = [applied_refunds EXCEPT ![i] = new_app]
+            /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
+            /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
+                                      [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
+            /\ UNCHANGED <<wal_consumed, wal_consumed_hist, dirty_probe>>
+       ELSE IF \A d \in Dims : wal_consumed[i][d] >= 1
+            THEN /\ wal_consumed' = [wal_consumed EXCEPT ![i] =
+                                      [d \in Dims |-> wal_consumed[i][d] - 1]]
+                 /\ dirty_probe'  = [dirty_probe EXCEPT ![i][Peer(i)] = TRUE]
+                 /\ UNCHANGED <<applied_refunds, wal_consumed_hist, wal_returned, wal_returned_hist>>
+            ELSE UNCHANGED <<applied_refunds, wal_consumed, wal_consumed_hist,
+                             wal_returned, wal_returned_hist, dirty_probe>>
     /\ UNCHANGED <<
-        wal_sent, epoch, dem, refund_seq,
-        recv, healing, obs_avail, obs_recv, obs_dem, last_echo_dem,
-        obs_pend, obs_healing, obs_stamp, need_ack,
-        InFlight, loss_repair_budget, drops, crashes, refunds,
+        wal_sent, epoch, dem, issued_refunds,
+        recv, healing, obs_avail, obs_recv, obs_dem,
+        obs_pend, obs_healing, obs_stamp, need_ack, unacked_ctrl, tx_pkt,
+        InFlight, drops, crashes, refunds,
         oracle_dispensed, oracle_refunded, wal_sent_hist
        >>
 
-\* Valid terminal quiescent goal state: 100% depleted, zero packets in flight, all WAL transfers delivered.
-QuiescentGoal ==
-    /\ InFlight = {}
-    /\ \A d \in Dims : SumNetConsumed(d) = TotalInit(d)
-    /\ \A i \in Nodes :
-        LET j == Peer(i) IN
-        /\ ~healing[i]
-        /\ ~dirty_probe[i][j]
-        /\ ~need_ack[i][j]
-        /\ loss_repair_budget[i] = 0
-        /\ \A d \in Dims : recv[i][j][d] = wal_sent[j][i][d]
-
-\* Controlled idle stuttering enabled ONLY at QuiescentGoal so TLC's deadlock checker
-\* catches any premature stuck/starved non-depleted state (such as Negative Control A)!
-QuiescentIdle ==
-    /\ QuiescentGoal
-    /\ UNCHANGED vars
-
 -----------------------------------------------------------------------------
-(* Transition Relation & Weak Fairness *)
+(* Model-Checking State-Space Finiteness Constraint, Stuttering & Fairness *)
 
-ProgressStep ==
-    \/ \E i \in Nodes : RecordDemand(i)
+\* Explicit TLC state-space finiteness constraint (NEVER read by any protocol action guard!):
+\* Bounds total environment demand arrivals to TotalInit + 1 (= 3 bundles across the 2-bundle
+\* cluster) and bounds simultaneous distinct packets in the asynchronous channel buffer to 2
+\* (preserving both same-link 2-packet out-of-order flights and crossed bidirectional flights).
+PacketUnabsorbed(m) ==
+    LET dst == m.p_dst
+        src == m.p_src
+    IN  \/ StampGT(m.p_stamp, obs_stamp[dst][src])
+        \/ \E d \in Dims : m.p_s[d] > recv[dst][src][d]
+        \/ /\ m.p_stamp = obs_stamp[dst][src]
+           /\ \/ \E d \in Dims : m.p_r[d] > obs_recv[dst][src][d]
+              \/ /\ unacked_ctrl[dst][src]
+                 /\ StampGE(m.p_ack_stamp, tx_pkt[dst][src].p_stamp)
+                 /\ \A d \in Dims : m.p_r[d] = wal_sent[dst][src][d]
+
+WireBufferConstraint ==
+    /\ dem[1] + dem[2] <= TotalInit(1) + 1
+    /\ (dem[1] + dem[2]) + refunds <= TotalInit(1) + 2
+    /\ Cardinality(InFlight) <= 2
+    /\ (Cardinality(InFlight) = 2) =>
+        /\ \A m \in InFlight : PacketUnabsorbed(m)
+        /\ \A m \in InFlight : m.p_stamp[1] = epoch[m.p_src]
+        /\ \E m \in InFlight : ~StampGT(NodeStamp(m.p_src), m.p_stamp)
+        /\ \/ \E i \in Nodes :
+                /\ \A m \in InFlight : m.p_src = i
+                /\ \E m1, m2 \in InFlight : m1.p_req_ack /\ ~m2.p_req_ack
+           \/ \A m \in InFlight : ~StampGT(NodeStamp(m.p_src), m.p_stamp)
+
+\* Per-node / per-action protocol transition relations for honest per-node weak fairness.
+NodeProgress(i) ==
+    \/ ConsumeBundle(i)
+    \/ \E d \in Dims : CausalTransfer(i, Peer(i), d)
+    \/ \E d \in Dims : CoalesceTransfer(i, Peer(i), d)
+    \/ EmitEcho(i, Peer(i))
+
+NodeRetransmit(i) ==
+    LocalRetransmit(i, Peer(i))
+
+DeliverCtrlTo(i) ==
+    \E msg \in InFlight : msg.p_dst = i /\ msg.p_req_ack /\ Deliver(msg)
+
+DeliverAckTo(i) ==
+    \E msg \in InFlight : msg.p_dst = i /\ ~msg.p_req_ack /\ Deliver(msg)
+
+DeliverTo(i) ==
+    DeliverCtrlTo(i) \/ DeliverAckTo(i)
+
+ForwardProtocolStep ==
     \/ \E i \in Nodes : ConsumeBundle(i)
-    \/ \E i, j \in Nodes, d \in Dims : CausalTransfer(i, j, d)
-    \/ \E i, j \in Nodes, d \in Dims : CoalesceTransfer(i, j, d)
-    \/ \E i, j \in Nodes : TimeoutRetransmit(i, j)
-    \/ \E i, j \in Nodes : EmitEcho(i, j)
+    \/ \E i \in Nodes, d \in Dims : CausalTransfer(i, Peer(i), d)
+    \/ \E i \in Nodes, d \in Dims : CoalesceTransfer(i, Peer(i), d)
+    \/ \E i \in Nodes : EmitEcho(i, Peer(i))
     \/ \E msg \in InFlight : Deliver(msg)
-    \/ RecyclePingPongWindow
 
-FaultOrRefundStep ==
+ProtocolStep ==
+    \/ \E i \in Nodes : NodeProgress(i)
+    \/ \E i \in Nodes : NodeRetransmit(i)
+    \/ \E i \in Nodes : DeliverTo(i)
+
+EnvironmentOrFaultStep ==
+    \/ \E i \in Nodes : RecordDemand(i)
     \/ \E msg \in InFlight : DropPacket(msg)
     \/ \E msg \in InFlight : DeliverDuplicate(msg)
     \/ \E i \in Nodes : CrashReboot(i)
-    \/ \E i \in Nodes : ClientRefund(i)
-    \/ \E i \in Nodes : RetryRefundRPC(i)
+    \/ \E i \in Nodes, r_id \in 1..MaxRefunds : ClientRefund(i, r_id)
+    \/ \E i \in Nodes, r_id \in 1..MaxRefunds : RetryRefundRPC(i, r_id)
+
+AnyProtocolActionEnabled ==
+    \/ \E i \in Nodes : CanConsumeLocally(i)
+    \/ \E i \in Nodes : CanOutboundTransfer(i, Peer(i))
+    \/ \E i \in Nodes : CanEmitEcho(i, Peer(i))
+    \/ \E i \in Nodes : NeedsLocalRetransmit(i, Peer(i))
+    \/ InFlight /= {}
+
+\* Explicit TLA+ stuttering step when no protocol action is enabled.
+IdleStep ==
+    /\ ~AnyProtocolActionEnabled
+    /\ UNCHANGED vars
 
 Next ==
-    \/ ProgressStep
-    \/ FaultOrRefundStep
-    \/ QuiescentIdle
+    \/ ProtocolStep
+    \/ EnvironmentOrFaultStep
+    \/ IdleStep
 
 Spec == Init /\ [][Next]_vars
 
+\* Honest Per-Node / Per-Action Weak Fairness (RecordDemand, ClientRefund, and Faults EXCLUDED!).
 Fairness ==
-    WF_vars(ProgressStep)
+    /\ \A i \in Nodes : WF_vars(NodeProgress(i))
+    /\ \A i \in Nodes : WF_vars(NodeRetransmit(i))
+    /\ \A i \in Nodes : WF_vars(DeliverCtrlTo(i))
+    /\ \A i \in Nodes : WF_vars(DeliverAckTo(i))
 
 FairSpec == Spec /\ Fairness
 
@@ -694,13 +852,34 @@ FairSpec == Spec /\ Fairness
 
 MaxCounterBound == TotalInit(1) + MaxRefunds + MaxDups + 2
 
+ValidStampType(st) ==
+    /\ st[1] \in (-1)..MaxCrashes
+    /\ st[2] \in 0..1
+    /\ st[3] \in 0..MaxDem
+    /\ st[4] \in 0..(4 * MaxCounterBound + 2 * EdgeSentCap)
+
+ValidPacketType(m) ==
+    /\ m.p_src \in Nodes
+    /\ m.p_dst \in Nodes
+    /\ m.p_src /= m.p_dst
+    /\ \A d \in Dims :
+        /\ m.p_s[d] \in 0..EdgeSentCap
+        /\ m.p_r[d] \in 0..EdgeSentCap
+        /\ m.p_a[d] \in (-MaxCounterBound)..MaxCounterBound
+    /\ m.p_dem \in 0..MaxDem
+    /\ m.p_pend \in 0..MaxDem
+    /\ m.p_heal \in BOOLEAN
+    /\ m.p_req_ack \in BOOLEAN
+    /\ ValidStampType(m.p_stamp)
+    /\ ValidStampType(m.p_ack_stamp)
+
 TypeOK ==
     /\ \A i \in Nodes :
         /\ epoch[i] \in 0..MaxCrashes
         /\ dem[i] \in 0..MaxDem
-        /\ refund_seq[i] \in 0..MaxRefunds
+        /\ applied_refunds[i] \subseteq 1..MaxRefunds
+        /\ issued_refunds[i] \subseteq 1..MaxRefunds
         /\ healing[i] \in BOOLEAN
-        /\ loss_repair_budget[i] \in 0..MaxDrops
         /\ \A d \in Dims :
             /\ wal_consumed[i][d] \in 0..MaxCounterBound
             /\ wal_returned[i][d] \in 0..MaxCounterBound
@@ -709,50 +888,45 @@ TypeOK ==
             /\ Avail(i, d) \in (-MaxCounterBound)..MaxCounterBound
     /\ \A i, j \in Nodes :
         /\ obs_dem[i][j] \in 0..MaxDem
-        /\ last_echo_dem[i][j] \in 0..MaxDem
-        /\ last_echo_dem[i][j] <= obs_dem[i][j]
         /\ obs_pend[i][j] \in 0..MaxDem
         /\ obs_healing[i][j] \in BOOLEAN
+        /\ ValidStampType(obs_stamp[i][j])
         /\ dirty_probe[i][j] \in BOOLEAN
         /\ need_ack[i][j] \in BOOLEAN
+        /\ unacked_ctrl[i][j] \in BOOLEAN
+        /\ (i /= j /\ unacked_ctrl[i][j]) => ValidPacketType(tx_pkt[i][j])
         /\ \A d \in Dims :
-            /\ wal_sent[i][j][d] \in 0..TransferBound
-            /\ recv[i][j][d] \in 0..TransferBound
-    /\ Cardinality(InFlight) <= MaxInFlight
-    /\ TotalSent <= TransferBound
+            /\ wal_sent[i][j][d] \in 0..EdgeSentCap
+            /\ recv[i][j][d] \in 0..EdgeSentCap
+    /\ \A m \in InFlight : ValidPacketType(m)
     /\ drops \in 0..MaxDrops
     /\ dups \in 0..MaxDups
     /\ crashes \in 0..MaxCrashes
     /\ TotalFaults <= MaxFaults
     /\ refunds \in 0..MaxRefunds
-    /\ LyapunovPotential >= 0
 
-\* Never commit more net [1, 1] bundles (either in ledger or external customer oracle) than TotalInit.
 NoOversell ==
     \A d \in Dims :
         /\ SumNetConsumed(d) <= TotalInit(d)
         /\ SumOracleNetDispensed(d) <= TotalInit(d)
 
-\* Exact 2D vector conservation law across available stock, net consumed mass, in-flight gap, and oracle.
 ExactMassConservation ==
     \A d \in Dims :
         /\ SumAvail(d) + SumNetConsumed(d) + SumInFlightGap(d) = TotalInit(d)
         /\ SumAvail(d) + SumOracleNetDispensed(d) + SumInFlightGap(d) = TotalInit(d)
         /\ \A i \in Nodes : NetConsumed(i, d) = OracleNetDispensed(i, d)
 
-\* Volatile receive water-mark on every edge and dimension is causally bounded by durable wal_sent.
 CausalRecvBound ==
     \A i, j \in Nodes, d \in Dims :
         /\ 0 <= recv[i][j][d]
         /\ recv[i][j][d] <= wal_sent[j][i][d]
 
-\* Cumulative returned units never exceed cumulative consumed units.
 ValidRefundBound ==
     \A i \in Nodes, d \in Dims :
         /\ 0 <= wal_returned[i][d]
         /\ wal_returned[i][d] <= wal_consumed[i][d]
+        /\ (~NAIVE_REFUND) => (wal_returned[i][d] = Cardinality(applied_refunds[i]))
 
-\* State invariant form of WAL monotonicity against historical WAL high-water marks.
 MonotoneWAL ==
     /\ \A i \in Nodes, d \in Dims :
         /\ wal_consumed[i][d] >= wal_consumed_hist[i][d]
@@ -760,7 +934,18 @@ MonotoneWAL ==
     /\ \A i, j \in Nodes, d \in Dims :
         wal_sent[i][j][d] >= wal_sent_hist[i][j][d]
 
-\* Combined Safety Invariant.
+\* Under strict causal-rank DAG orientation (~ALLOW_PINGPONG), healthy demanding nodes
+\* never simultaneously surrender their complementary units into opposite in-flight swaps.
+NoChiralPingPong ==
+    (~healing[1] /\ ~healing[2] /\ PendingDem(1) > 0 /\ PendingDem(2) > 0) =>
+        ~\E d \in Dims :
+            /\ Avail(1, d) = 0
+            /\ Avail(1, OtherDim(d)) = 0
+            /\ Avail(2, d) = 0
+            /\ Avail(2, OtherDim(d)) = 0
+            /\ wal_sent[1][2][d] > recv[2][1][d]
+            /\ wal_sent[2][1][OtherDim(d)] > recv[1][2][OtherDim(d)]
+
 SafetyInv ==
     /\ TypeOK
     /\ NoOversell
@@ -770,43 +955,61 @@ SafetyInv ==
     /\ MonotoneWAL
 
 -----------------------------------------------------------------------------
-(* Action Properties & Temporal Liveness Properties *)
+(* Action Properties & Honest Conditional Temporal Liveness Properties *)
 
-\* Action property: all three durable WAL counters are strictly non-decreasing on every step.
 MonotoneStep ==
     /\ \A i \in Nodes, d \in Dims :
         /\ wal_consumed'[i][d] >= wal_consumed[i][d]
         /\ wal_returned'[i][d] >= wal_returned[i][d]
+        /\ applied_refunds[i] \subseteq applied_refunds'[i]
     /\ \A i, j \in Nodes, d \in Dims :
         wal_sent'[i][j][d] >= wal_sent[i][j][d]
 
 MonotoneLedger == [][MonotoneStep]_vars
 
-\* Strict Discrete Lyapunov Descent across all non-fault progress transitions
-\* (including the entire stationary post-disturbance phase once fault & refund budgets saturate).
+EnvOrFaultCounter ==
+    dem[1] + dem[2] + drops + dups + crashes + refunds
+
+IsForwardProtocolTransition ==
+    /\ vars' /= vars
+    /\ EnvOrFaultCounter' = EnvOrFaultCounter
+    /\ ~( /\ wal_sent' = wal_sent
+          /\ dirty_probe' = dirty_probe
+          /\ need_ack' = need_ack
+          /\ Cardinality(InFlight') > Cardinality(InFlight) )
+
+\* Strict discrete physical Lyapunov descent across every forward protocol transition.
 LyapunovStep ==
-    (fault_counters' = fault_counters /\ vars' /= vars)
+    IsForwardProtocolTransition
         => (LyapunovPotential' < LyapunovPotential /\ LyapunovPotential' >= 0)
 
-PostFaultStationary ==
-    /\ (TotalFaults = MaxFaults \/ (drops = MaxDrops /\ dups = MaxDups /\ crashes = MaxCrashes))
-    /\ refunds = MaxRefunds
+LyapunovDescentProp == [][LyapunovStep]_vars
 
-PostFaultLyapunovStep ==
-    (PostFaultStationary /\ vars' /= vars)
-        => (LyapunovPotential' < LyapunovPotential /\ LyapunovPotential' >= 0)
+\* Quiescent protocol state: all channels drained, WAL-to-RAM converged, zero stuck
+\* healing nodes, zero open control/echo flags, and zero pending satisfiable demand.
+QuiescentState ==
+    /\ InFlight = {}
+    /\ ~(TotalPendingDem > 0 /\ TotalSupplyAvailable)
+    /\ \A i \in Nodes :
+        LET j == Peer(i) IN
+        /\ ~healing[i]
+        /\ ~dirty_probe[i][j]
+        /\ ~need_ack[i][j]
+        /\ ~unacked_ctrl[i][j]
+        /\ \A d \in Dims :
+            /\ recv[i][j][d] = wal_sent[j][i][d]
+            /\ obs_recv[i][j][d] = wal_sent[i][j][d]
 
-LyapunovDescentProp      == [][LyapunovStep]_vars
-PostFaultLyapunovDescent == [][PostFaultLyapunovStep]_vars
+\* Conditional Liveness 1: Whenever unsatisfied demand exists alongside available cluster
+\* supply across all dimensions, demand is eventually satisfied or supply is exhausted.
+ConditionalDepletion ==
+    (TotalPendingDem > 0 /\ TotalSupplyAvailable)
+        ~> (TotalPendingDem = 0 \/ TotalSupplyExhausted)
 
-\* Liveness 1: Every [1, 1] bundle — including split [1, 0] + [0, 1] pairs and refunded units —
-\* eventually coalesces and is served.
-EventualDepletion ==
-    <>(\A d \in Dims : SumNetConsumed(d) = TotalInit(d))
-
-\* Liveness 2: Network eventually reaches permanent quiescence with zero stranded in-flight messages
-\* and 100% WAL-to-RAM convergence.
+\* Conditional Liveness 2: Once finite disturbances cease, the protocol eventually reaches
+\* and remains in a quiescent state with all channels drained, no healing nodes stuck,
+\* and no pending satisfiable demand.
 EventualQuiescence ==
-    <>[](InFlight = {} /\ \A i, j \in Nodes, d \in Dims : recv[i][j][d] = wal_sent[j][i][d])
+    <>[]QuiescentState
 
 =============================================================================

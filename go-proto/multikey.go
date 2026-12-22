@@ -1,9 +1,10 @@
 package field
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,15 +23,18 @@ import (
 
 // Multi-key fabric: many SKUs share one zero-time UDP control plane and one
 // group-commit WAL. Every wire counter is a cumulative integer on a
-// (From, To, KeyID) edge; frames carry no timestamps, clocks or rates.
+// (From, To, KeyID) edge; frames carry no timestamps, clocks or rates. Every
+// datagram is the canonical frame followed by a pairwise HMAC-SHA256 tag.
 const (
 	MKMaxDatagram = 1200
-	mkHeaderSize  = 2 + 1 + 2 + 2 + 8 + 8 + 2
-	mkDeltaSize   = 4 * 6
-	MKMaxDeltas   = (MKMaxDatagram - mkHeaderSize) / mkDeltaSize
-	mkVersion     = 1
-	mkRefresh     = 8  // ticks between anti-entropy retransmissions
-	mkKeepalive   = 40 // idle ticks before a control plane emits a liveness frame
+	mkHeaderSize  = 2 + 1 + 2 + 2 + 6*8 + 2
+	mkDeltaSize   = 4 + 6*8
+	MKMaxDeltas   = (MKMaxDatagram - WireTagSize - mkHeaderSize) / mkDeltaSize
+	mkVersion     = 2
+	mkKeepalive   = 40 // ticks between liveness probes on a ranged edge
+	mkBackoffMin  = 16 // probe/refresh period of an unranged edge, doubled per unanswered probe
+	mkBackoffMax  = 2048
+	mkMaxQty      = 1 << 40 // per-leg and per-key initial bound; keeps every sum far below MaxInt64
 )
 
 var ErrMKWire = errors.New("invalid multi-key zero-time frame")
@@ -38,58 +42,82 @@ var ErrMKWire = errors.New("invalid multi-key zero-time frame")
 // KeyDelta is the causal cut of one key on one directed edge.
 // Sent: cumulative units From has sent To. Recv: cumulative units From has
 // received from To. Ack: From's view of To's Recv (lets To stop echoing).
-// Avail and Dem are From's current available stock and unmet demand.
+// Avail is From's current stock. Dem is From's unmet demand; Rank > 0 marks
+// it as a feasible claim with that priority (missing units of From's head
+// bundle, lower wins, ties to the lower node ID). Rank 0 is bare pressure:
+// it only asks peers to report their Avail for the key.
 type KeyDelta struct {
 	KeyID           uint32
-	Sent, Recv, Ack uint32
-	Avail           int32
-	Dem             uint32
+	Sent, Recv, Ack uint64
+	Avail           int64
+	Dem, Rank       uint64
 }
 
 type MultiKeyFrame struct {
 	From, To uint16
 	Epoch, Q uint64 // logical incarnation and frame sequence, not time
+	Echo     uint64 // the sender's view of the receiver's epoch
+	Cover    uint64 // keys with nonzero Sent on this edge; a rebooted receiver heals once it has seen them all
+	P, AQ    uint64 // probe serial and the latest probe serial echoed back: logical ranging, never time
 	Deltas   []KeyDelta
 }
+
+func wireInt(v uint64) bool { return v <= math.MaxInt64 }
 
 func (f MultiKeyFrame) MarshalBinary() ([]byte, error) {
 	if len(f.Deltas) > MKMaxDeltas || f.From == f.To || f.Epoch == 0 || f.Q == 0 {
 		return nil, ErrMKWire
 	}
-	b := make([]byte, 0, mkHeaderSize+len(f.Deltas)*mkDeltaSize)
+	header := [...]uint64{f.Epoch, f.Q, f.Echo, f.Cover, f.P, f.AQ}
+	for _, v := range header {
+		if !wireInt(v) {
+			return nil, ErrMKWire
+		}
+	}
+	b := make([]byte, 0, mkHeaderSize+len(f.Deltas)*mkDeltaSize+WireTagSize)
 	b = append(b, 'M', 'K', mkVersion)
 	b = binary.BigEndian.AppendUint16(b, f.From)
 	b = binary.BigEndian.AppendUint16(b, f.To)
-	b = binary.BigEndian.AppendUint64(b, f.Epoch)
-	b = binary.BigEndian.AppendUint64(b, f.Q)
+	for _, v := range header {
+		b = binary.BigEndian.AppendUint64(b, v)
+	}
 	b = binary.BigEndian.AppendUint16(b, uint16(len(f.Deltas)))
 	for i, d := range f.Deltas {
-		if i > 0 && d.KeyID <= f.Deltas[i-1].KeyID || d.Avail < 0 {
+		if i > 0 && d.KeyID <= f.Deltas[i-1].KeyID || d.Avail < 0 || d.Ack > d.Sent {
 			return nil, ErrMKWire
 		}
-		for _, v := range [...]uint32{d.KeyID, d.Sent, d.Recv, d.Ack, uint32(d.Avail), d.Dem} {
-			b = binary.BigEndian.AppendUint32(b, v)
+		b = binary.BigEndian.AppendUint32(b, d.KeyID)
+		for _, v := range [...]uint64{d.Sent, d.Recv, d.Ack, uint64(d.Avail), d.Dem, d.Rank} {
+			if !wireInt(v) {
+				return nil, ErrMKWire
+			}
+			b = binary.BigEndian.AppendUint64(b, v)
 		}
 	}
 	return b, nil
 }
 
-// ValidateMultiKeyZeroTimeFrame accepts only the exact canonical encoding:
-// fixed header, integer tuples, strictly ascending keys, no trailing bytes,
-// at most MKMaxDatagram bytes. There is no field that could carry a clock.
+// ValidateMultiKeyZeroTimeFrame accepts only the exact canonical encoding of
+// an (already authenticated) payload: fixed header, integer tuples, strictly
+// ascending keys, every counter within int64, no trailing bytes. There is no
+// field that could carry a clock.
 func ValidateMultiKeyZeroTimeFrame(b []byte, n, keys int) (MultiKeyFrame, error) {
-	if len(b) < mkHeaderSize || len(b) > MKMaxDatagram || b[0] != 'M' || b[1] != 'K' || b[2] != mkVersion {
+	if len(b) < mkHeaderSize || len(b) > MKMaxDatagram-WireTagSize || b[0] != 'M' || b[1] != 'K' || b[2] != mkVersion {
 		return MultiKeyFrame{}, ErrMKWire
 	}
-	f := MultiKeyFrame{From: binary.BigEndian.Uint16(b[3:]), To: binary.BigEndian.Uint16(b[5:]), Epoch: binary.BigEndian.Uint64(b[7:]), Q: binary.BigEndian.Uint64(b[15:])}
-	count := int(binary.BigEndian.Uint16(b[23:]))
+	f := MultiKeyFrame{From: binary.BigEndian.Uint16(b[3:]), To: binary.BigEndian.Uint16(b[5:])}
+	for i, v := range []*uint64{&f.Epoch, &f.Q, &f.Echo, &f.Cover, &f.P, &f.AQ} {
+		*v = binary.BigEndian.Uint64(b[7+8*i:])
+	}
+	count := int(binary.BigEndian.Uint16(b[mkHeaderSize-2:]))
 	if len(b) != mkHeaderSize+count*mkDeltaSize || int(f.From) >= n || int(f.To) >= n {
 		return MultiKeyFrame{}, ErrMKWire
 	}
 	f.Deltas = make([]KeyDelta, count)
 	for i := range f.Deltas {
 		p := b[mkHeaderSize+i*mkDeltaSize:]
-		d := KeyDelta{binary.BigEndian.Uint32(p), binary.BigEndian.Uint32(p[4:]), binary.BigEndian.Uint32(p[8:]), binary.BigEndian.Uint32(p[12:]), int32(binary.BigEndian.Uint32(p[16:])), binary.BigEndian.Uint32(p[20:])}
+		u := func(w int) uint64 { return binary.BigEndian.Uint64(p[4+8*w:]) }
+		d := KeyDelta{KeyID: binary.BigEndian.Uint32(p), Sent: u(0), Recv: u(1), Ack: u(2), Avail: int64(u(3)), Dem: u(4), Rank: u(5)}
 		if int64(d.KeyID) >= int64(keys) {
 			return MultiKeyFrame{}, ErrMKWire
 		}
@@ -101,8 +129,8 @@ func ValidateMultiKeyZeroTimeFrame(b []byte, n, keys int) (MultiKeyFrame, error)
 	return f, nil
 }
 
-// Leg is one component of an atomic bundle. In Sent/Recv WAL records Qty is
-// the cumulative edge counter instead.
+// Leg is one component of an atomic bundle. In Sent WAL records Qty is the
+// cumulative edge counter instead.
 type Leg struct {
 	Key uint32
 	Qty int64
@@ -120,35 +148,53 @@ type MKConfig struct {
 	Barrier      BarrierMode
 	Bootstrap    bool
 	PerKeyPlanes bool // baseline: Keys independent control planes (one KeyDelta per datagram, per-key keepalives)
-	Yield        bool // coupled coalescence: locally stranded units migrate to lower-ID demanders
+	// ClusterID, WireKey and WirePeers (indexed by node ID) derive the
+	// pairwise UDP keys, exactly as for single-key nodes.
+	ClusterID string
+	WireKey   *ecdh.PrivateKey
+	WirePeers []*ecdh.PublicKey
 }
 
-// MKLedger is the durable state. Every counter only grows:
-// avail[k] = initial + returned + sum(recv) - sum(sent) - consumed.
+// MKLedger is the durable state. Every counter only grows. Units received
+// from peers are not logged: they are volatile and, after a restart, rebuilt
+// from the peers' durable cumulative Sent, so availability under-reports
+// until then and can never over-report.
 type MKLedger struct {
 	ID, N, Keys        int
 	Initial            []int64
 	Epoch              int64
 	Consumed, Returned []int64
-	Sent, Recv         [][]int64 // [peer][key]
+	Sent               [][]int64 // [peer][key]
+	SentKeys           []int     // [peer] keys with nonzero Sent
 	Orders             map[int64][]Leg
 	Released           map[int64]bool
+	Intents            map[int64][]Leg // queued bundles, durable across restarts
+	Queue              []int64         // FIFO order of Intents
+	Cancelled          map[int64]bool
+	identity           []Leg
+}
+
+// mkIdentity binds the WAL to its node, cluster size, key space and the exact
+// initial issuance: SHA-256 of Initial rides in legs 3..6.
+func mkIdentity(c MKConfig) []Leg {
+	buf := make([]byte, 0, 8*len(c.Initial))
+	for _, v := range c.Initial {
+		buf = binary.LittleEndian.AppendUint64(buf, uint64(v))
+	}
+	sum := sha256.Sum256(buf)
+	legs := []Leg{{0, int64(c.ID) + 1}, {1, int64(c.N)}, {2, int64(c.Keys)}}
+	for i := range 4 {
+		legs = append(legs, Leg{uint32(3 + i), int64(binary.LittleEndian.Uint64(sum[8*i:]))})
+	}
+	return legs
 }
 
 func newMKLedger(c MKConfig) MKLedger {
-	l := MKLedger{ID: c.ID, N: c.N, Keys: c.Keys, Initial: slices.Clone(c.Initial), Consumed: make([]int64, c.Keys), Returned: make([]int64, c.Keys), Sent: make([][]int64, c.N), Recv: make([][]int64, c.N), Orders: map[int64][]Leg{}, Released: map[int64]bool{}}
+	l := MKLedger{ID: c.ID, N: c.N, Keys: c.Keys, Initial: slices.Clone(c.Initial), Consumed: make([]int64, c.Keys), Returned: make([]int64, c.Keys), Sent: make([][]int64, c.N), SentKeys: make([]int, c.N), Orders: map[int64][]Leg{}, Released: map[int64]bool{}, Intents: map[int64][]Leg{}, Cancelled: map[int64]bool{}, identity: mkIdentity(c)}
 	for j := range c.N {
 		l.Sent[j] = make([]int64, c.Keys)
-		l.Recv[j] = make([]int64, c.Keys)
 	}
 	return l
-}
-func (l *MKLedger) Avail(k uint32) int64 {
-	a := l.Initial[k] + l.Returned[k] - l.Consumed[k]
-	for j := range l.N {
-		a += l.Recv[j][k] - l.Sent[j][k]
-	}
-	return a
 }
 
 const (
@@ -156,7 +202,9 @@ const (
 	mkRecConsume
 	mkRecRelease
 	mkRecSent
-	mkRecRecv
+	mkRecIntent
+	mkRecCancel
+	mkRecCommit // batch trailer: A = record count << 32 | CRC32 of the batch bytes
 )
 
 type mkRecord struct {
@@ -165,7 +213,10 @@ type mkRecord struct {
 	Legs []Leg
 }
 
-const mkPayloadMin = 1 + 8 + 4
+const (
+	mkPayloadMin = 1 + 8 + 4
+	mkCommitSize = 4 + mkPayloadMin + 4
+)
 
 func (r mkRecord) appendTo(buf []byte) []byte {
 	start := len(buf)
@@ -180,6 +231,35 @@ func (r mkRecord) appendTo(buf []byte) []byte {
 	return binary.LittleEndian.AppendUint32(buf, crc32.ChecksumIEEE(buf[start:]))
 }
 
+func mkCommitTag(count int, batch []byte) int64 {
+	return int64(count)<<32 | int64(crc32.ChecksumIEEE(batch))
+}
+
+// parseMK decodes one whole, CRC-valid record at the start of data.
+func parseMK(data []byte) (mkRecord, int, bool) {
+	if len(data) < 4 {
+		return mkRecord{}, 0, false
+	}
+	size := int(binary.LittleEndian.Uint32(data))
+	if size < mkPayloadMin || size > 1<<20 || (size-mkPayloadMin)%12 != 0 || len(data) < 4+size+4 {
+		return mkRecord{}, 0, false
+	}
+	if crc32.ChecksumIEEE(data[:4+size]) != binary.LittleEndian.Uint32(data[4+size:]) {
+		return mkRecord{}, 0, false
+	}
+	body := data[4 : 4+size]
+	r := mkRecord{Kind: body[0], A: int64(binary.LittleEndian.Uint64(body[1:]))}
+	count := int(binary.LittleEndian.Uint32(body[9:]))
+	if size != mkPayloadMin+12*count {
+		return mkRecord{}, 0, false
+	}
+	for i := range count {
+		p := body[mkPayloadMin+12*i:]
+		r.Legs = append(r.Legs, Leg{binary.LittleEndian.Uint32(p), int64(binary.LittleEndian.Uint64(p[4:]))})
+	}
+	return r, 4 + size + 4, true
+}
+
 func validLegs(legs []Leg, keys int) bool {
 	if len(legs) == 0 {
 		return false
@@ -192,25 +272,62 @@ func validLegs(legs []Leg, keys int) bool {
 	return true
 }
 
+func validBundle(legs []Leg, keys int) bool {
+	if !validLegs(legs, keys) {
+		return false
+	}
+	for _, g := range legs {
+		if g.Qty > mkMaxQty {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *MKLedger) dequeue(id int64) {
+	delete(l.Intents, id)
+	if i := slices.Index(l.Queue, id); i >= 0 {
+		l.Queue = slices.Delete(l.Queue, i, i+1)
+	}
+}
+
+// apply validates structure and monotonicity. It cannot check availability:
+// received units are volatile, so the live engine checks before it logs.
 func (l *MKLedger) apply(r mkRecord) error {
 	switch r.Kind {
 	case mkRecEpoch:
-		if r.A != l.Epoch+1 || len(r.Legs) != 3 || r.Legs[0].Qty != int64(l.ID)+1 || r.Legs[1].Qty != int64(l.N) || r.Legs[2].Qty != int64(l.Keys) {
+		if r.A != l.Epoch+1 || !slices.Equal(r.Legs, l.identity) {
 			return errCorrupt
 		}
 		l.Epoch = r.A
+	case mkRecIntent:
+		if r.A <= 0 || l.Orders[r.A] != nil || l.Intents[r.A] != nil || l.Cancelled[r.A] || !validBundle(r.Legs, l.Keys) {
+			return errCorrupt
+		}
+		l.Intents[r.A] = slices.Clone(r.Legs)
+		l.Queue = append(l.Queue, r.A)
+	case mkRecCancel:
+		if l.Intents[r.A] == nil || len(r.Legs) != 0 {
+			return errCorrupt
+		}
+		l.dequeue(r.A)
+		l.Cancelled[r.A] = true
 	case mkRecConsume: // one record per atomic bundle
-		if r.A <= 0 || l.Orders[r.A] != nil || !validLegs(r.Legs, l.Keys) {
+		if r.A <= 0 || l.Orders[r.A] != nil || l.Cancelled[r.A] || !validBundle(r.Legs, l.Keys) {
+			return errCorrupt
+		}
+		if q := l.Intents[r.A]; q != nil && !slices.Equal(q, r.Legs) {
 			return errCorrupt
 		}
 		for _, g := range r.Legs {
-			if l.Avail(g.Key) < g.Qty {
+			if l.Consumed[g.Key] > math.MaxInt64-g.Qty {
 				return errCorrupt
 			}
 		}
 		for _, g := range r.Legs {
 			l.Consumed[g.Key] += g.Qty
 		}
+		l.dequeue(r.A)
 		l.Orders[r.A] = slices.Clone(r.Legs)
 	case mkRecRelease: // dual-monotone refund: Returned only grows
 		legs := l.Orders[r.A]
@@ -218,24 +335,24 @@ func (l *MKLedger) apply(r mkRecord) error {
 			return errCorrupt
 		}
 		for _, g := range legs {
-			l.Returned[g.Key] += g.Qty
+			l.Returned[g.Key] += g.Qty // Returned <= Consumed, which did not overflow
 		}
 		l.Released[r.A] = true
-	case mkRecSent, mkRecRecv:
+	case mkRecSent:
 		j := int(r.A)
 		if j < 0 || j >= l.N || j == l.ID || !validLegs(r.Legs, l.Keys) {
 			return errCorrupt
 		}
 		row := l.Sent[j]
-		if r.Kind == mkRecRecv {
-			row = l.Recv[j]
-		}
 		for _, g := range r.Legs {
-			if g.Qty <= row[g.Key] || r.Kind == mkRecSent && l.Avail(g.Key) < g.Qty-row[g.Key] {
+			if g.Qty <= row[g.Key] {
 				return errCorrupt
 			}
 		}
 		for _, g := range r.Legs {
+			if row[g.Key] == 0 {
+				l.SentKeys[j]++
+			}
 			row[g.Key] = g.Qty
 		}
 	default:
@@ -244,57 +361,54 @@ func (l *MKLedger) apply(r mkRecord) error {
 	return nil
 }
 
-func replayMK(f *os.File, l MKLedger, repair bool) (MKLedger, error) {
-	br := bufio.NewReaderSize(f, 1<<16)
-	var offset int64
-	torn := func() (MKLedger, error) {
-		if !repair {
-			return l, io.ErrUnexpectedEOF
-		}
-		if err := f.Truncate(offset); err != nil {
-			return l, err
-		}
-		return l, fullFsync(f)
+// replayMK applies committed batches only. A bad record followed by any valid
+// commit trailer lies inside an acknowledged batch and is corruption.
+// Anything after the last trailer (a partial record, whole but uncommitted
+// records, or zeroed sectors) was never acknowledged and is truncated.
+func replayMK(f *os.File, l MKLedger, repair bool, barrier BarrierMode) (MKLedger, error) {
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return l, err
 	}
-	for {
-		var hdr [4]byte
-		_, err := io.ReadFull(br, hdr[:])
-		if err == io.EOF {
-			return l, nil
+	committed, off := 0, 0
+	var batch []mkRecord
+	for off < len(data) {
+		r, size, ok := parseMK(data[off:])
+		if !ok {
+			break
 		}
-		if err == io.ErrUnexpectedEOF {
-			return torn()
+		if r.Kind != mkRecCommit {
+			batch = append(batch, r)
+			off += size
+			continue
 		}
-		if err != nil {
-			return l, err
+		if len(r.Legs) != 0 || r.A != mkCommitTag(len(batch), data[committed:off]) {
+			return l, fmt.Errorf("multi-key WAL commit at %d: %w", off, errCorrupt)
 		}
-		size := int(binary.LittleEndian.Uint32(hdr[:]))
-		if size < mkPayloadMin || size > 1<<20 || (size-mkPayloadMin)%12 != 0 {
-			return l, fmt.Errorf("multi-key WAL length at %d", offset)
+		for _, b := range batch {
+			if err := l.apply(b); err != nil {
+				return l, fmt.Errorf("multi-key WAL offset %d: %w", off, err)
+			}
 		}
-		body := make([]byte, size+4)
-		if _, err = io.ReadFull(br, body); err == io.ErrUnexpectedEOF || err == io.EOF {
-			return torn()
-		} else if err != nil {
-			return l, err
-		}
-		if crc32.Update(crc32.ChecksumIEEE(hdr[:]), crc32.IEEETable, body[:size]) != binary.LittleEndian.Uint32(body[size:]) {
-			return l, fmt.Errorf("multi-key WAL CRC at %d", offset)
-		}
-		r := mkRecord{Kind: body[0], A: int64(binary.LittleEndian.Uint64(body[1:]))}
-		count := int(binary.LittleEndian.Uint32(body[9:]))
-		if size != mkPayloadMin+12*count {
-			return l, fmt.Errorf("multi-key WAL legs at %d", offset)
-		}
-		for i := range count {
-			p := body[mkPayloadMin+12*i:]
-			r.Legs = append(r.Legs, Leg{binary.LittleEndian.Uint32(p), int64(binary.LittleEndian.Uint64(p[4:]))})
-		}
-		if err = l.apply(r); err != nil {
-			return l, fmt.Errorf("multi-key WAL offset %d: %w", offset, err)
-		}
-		offset += int64(4 + size + 4)
+		batch = batch[:0]
+		off += size
+		committed = off
 	}
+	for scan := off + 1; off < len(data) && scan+mkCommitSize <= len(data); scan++ {
+		if binary.LittleEndian.Uint32(data[scan:]) != mkPayloadMin || data[scan+4] != mkRecCommit {
+			continue
+		}
+		if _, _, ok := parseMK(data[scan:]); ok {
+			return l, fmt.Errorf("multi-key WAL CRC at %d inside committed batch: %w", off, errCorrupt)
+		}
+	}
+	if committed == len(data) || !repair {
+		return l, nil
+	}
+	if err := f.Truncate(int64(committed)); err != nil {
+		return l, err
+	}
+	return l, syncFile(f, barrier)
 }
 
 func (c MKConfig) valid() bool {
@@ -302,7 +416,7 @@ func (c MKConfig) valid() bool {
 		return false
 	}
 	for _, v := range c.Initial {
-		if v < 0 || v > math.MaxInt32 {
+		if v < 0 || v > mkMaxQty {
 			return false
 		}
 	}
@@ -317,7 +431,7 @@ func AuditMultiWAL(c MKConfig) (MKLedger, error) {
 		return MKLedger{}, err
 	}
 	defer f.Close()
-	return replayMK(f, newMKLedger(c), false)
+	return replayMK(f, newMKLedger(c), false, c.Barrier)
 }
 
 type mkWAL struct {
@@ -337,6 +451,7 @@ func (w *mkWAL) commit(records []mkRecord) error {
 		for _, r := range records[:n] {
 			buf = r.appendTo(buf)
 		}
+		buf = mkRecord{Kind: mkRecCommit, A: mkCommitTag(n, buf)}.appendTo(buf)
 		if _, err := w.file.Write(buf); err != nil {
 			return err
 		}
@@ -350,53 +465,125 @@ func (w *mkWAL) commit(records []mkRecord) error {
 }
 
 type MKStats struct {
-	Frames, Deltas, Keepalives, GrantedUnits, CreditedUnits, Fills int64
+	Frames, Deltas, Keepalives, GrantedUnits, CreditedUnits, Fills, Probes, RTTSamples int64
 }
 type MKState struct {
 	ID                                   int
-	Epoch, Syncs                         int64
+	Epoch, Syncs, Rank                   int64
 	Avail, Need, Dem, Consumed, Returned []int64
 	Sent, Recv                           [][]int64
 	Orders                               map[int64][]Leg
 	Released                             map[int64]bool
 	Backlog                              int
+	Healing                              []bool
+	RTT                                  []float64 // per-peer round trip in local scheduler ticks; 0 = unranged
 	Stats                                MKStats
+}
+
+// mkPeer is everything this node knows about one peer, plus what it last
+// told that peer. Nothing here is durable: after either side restarts it is
+// rebuilt from cumulative counters.
+type mkPeer struct {
+	epoch                     uint64
+	q                         []uint64
+	dem, rank, avail, recv    []int64 // the peer's latest causal cut per key; recv is its Recv from us
+	known                     []bool  // the peer has reported its Avail for the key
+	advDem, advRank, advAvail []int64 // our last advertisement to the peer; advAvail -1 = never
+	lastKey                   []int64
+	planeOpen                 []bool
+	demKeys, echo             map[uint32]struct{}
+	replay                    bool
+	lastRefresh               int64
+	// Ranging, in local scheduler ticks only.
+	probeQ, echoP uint64
+	probeStep     int64
+	rtt           float64
+	backoff       int64
+	needEcho      bool
+	healing       bool
+	healed        map[uint32]struct{}
+}
+
+func (p *mkPeer) refreshEvery() int64 {
+	if p.rtt == 0 {
+		return p.backoff
+	}
+	return max(2, int64(math.Ceil(2*p.rtt))+1)
+}
+
+// probeDue reports whether the next frame to the peer should carry a probe.
+// An unanswered probe on an unranged edge doubles the backoff, so a dead or
+// partitioned peer costs one datagram per mkBackoffMax ticks.
+func (p *mkPeer) probeDue(step int64) bool {
+	if p.probeQ != 0 {
+		timeout := p.backoff
+		if p.rtt > 0 {
+			timeout = max(4, int64(math.Ceil(4*p.rtt)))
+		}
+		if step-p.probeStep < timeout {
+			return false
+		}
+		p.probeQ = 0
+		if p.rtt == 0 {
+			p.backoff = min(2*p.backoff, mkBackoffMax)
+		} else {
+			p.rtt, p.backoff = 0, mkBackoffMin
+		}
+		return true
+	}
+	every := int64(mkKeepalive)
+	if p.rtt == 0 {
+		every = p.backoff
+	}
+	return step-p.probeStep >= every
 }
 
 type mkEngine struct {
 	MKLedger
-	cfg                       MKConfig
-	pending                   []mkRecord
-	backlog                   []GroupOrder
-	queued                    map[int64]bool
-	need                      []int64
-	q                         uint64
-	step                      int64
-	syncs                     int64
-	peerEpoch                 []uint64
-	peerQ                     [][]uint64
-	peerDem, peerRecv, advDem [][]int64
-	lastKey                   [][]int64
-	planeOpen                 [][]bool
-	demKeys, echo             []map[uint32]struct{}
-	lastFrame                 []int64
-	stats                     MKStats
+	cfg          MKConfig
+	pending      []mkRecord
+	backlog      []GroupOrder
+	need         []int64
+	recv         [][]int64 // volatile: max of each peer's cumulative Sent
+	q            uint64
+	step         int64
+	syncs        int64
+	peers        []mkPeer
+	healingPeers int
+	stats        MKStats
+	// The claim plan, recomputed every tick after fill.
+	rank                int64
+	claimNeed, holdNeed map[uint32]int64
 }
 
 func newMKEngine(c MKConfig, l MKLedger, syncs int64) *mkEngine {
-	grid := func() [][]int64 {
-		g := make([][]int64, c.N)
-		for j := range g {
-			g[j] = make([]int64, c.Keys)
+	row := func(v int64) []int64 {
+		r := make([]int64, c.Keys)
+		if v != 0 {
+			for k := range r {
+				r[k] = v
+			}
 		}
-		return g
+		return r
 	}
-	e := &mkEngine{MKLedger: l, cfg: c, queued: map[int64]bool{}, need: make([]int64, c.Keys), syncs: syncs, peerEpoch: make([]uint64, c.N), peerQ: make([][]uint64, c.N), peerDem: grid(), peerRecv: grid(), advDem: grid(), lastKey: grid(), planeOpen: make([][]bool, c.N), demKeys: make([]map[uint32]struct{}, c.N), echo: make([]map[uint32]struct{}, c.N), lastFrame: make([]int64, c.N)}
+	e := &mkEngine{MKLedger: l, cfg: c, need: make([]int64, c.Keys), recv: make([][]int64, c.N), syncs: syncs, peers: make([]mkPeer, c.N), claimNeed: map[uint32]int64{}, holdNeed: map[uint32]int64{}}
 	for j := range c.N {
-		e.peerQ[j] = make([]uint64, c.Keys)
-		e.planeOpen[j] = make([]bool, c.Keys)
-		e.demKeys[j] = map[uint32]struct{}{}
-		e.echo[j] = map[uint32]struct{}{}
+		e.recv[j] = row(0)
+		e.peers[j] = mkPeer{q: make([]uint64, c.Keys), dem: row(0), rank: row(0), avail: row(0), recv: row(0), known: make([]bool, c.Keys), advDem: row(0), advRank: row(0), advAvail: row(-1), lastKey: row(0), planeOpen: make([]bool, c.Keys), demKeys: map[uint32]struct{}{}, echo: map[uint32]struct{}{}, probeStep: math.MinInt64 / 2, backoff: mkBackoffMin}
+		if j != c.ID && l.Epoch > 1 {
+			// Volatile receipts were lost: until this peer has replayed its
+			// cumulative Sent to this incarnation, availability under-reports.
+			e.peers[j].healing = true
+			e.peers[j].healed = map[uint32]struct{}{}
+			e.healingPeers++
+		}
+	}
+	for _, id := range l.Queue {
+		legs := l.Intents[id]
+		e.backlog = append(e.backlog, GroupOrder{id, legs})
+		for _, g := range legs {
+			e.need[g.Key] += g.Qty
+		}
 	}
 	return e
 }
@@ -406,10 +593,17 @@ func (e *mkEngine) log(r mkRecord) {
 	}
 	e.pending = append(e.pending, r)
 }
-func (e *mkEngine) dem(k uint32) int64 { return max(0, e.need[k]-e.Avail(k)) }
+func (e *mkEngine) Avail(k uint32) int64 {
+	a := e.Initial[k] + e.Returned[k] - e.Consumed[k]
+	for j := range e.N {
+		a += e.recv[j][k] - e.Sent[j][k]
+	}
+	return a
+}
+func (e *mkEngine) dem(k uint32) int64 { return max(0, e.need[k]-max(0, e.Avail(k))) }
 func (e *mkEngine) feasible(legs []Leg) bool {
 	for _, g := range legs {
-		if e.Avail(g.Key) < g.Qty {
+		if e.Avail(g.Key) < g.Qty || e.Consumed[g.Key] > math.MaxInt64-g.Qty {
 			return false
 		}
 	}
@@ -428,48 +622,209 @@ func (e *mkEngine) fill() {
 		for _, g := range o.Legs {
 			e.need[g.Key] -= g.Qty
 		}
-		delete(e.queued, o.ID)
 		e.stats.Fills++
 	}
 	e.backlog = kept
 }
 
-// shareable never lets a donor give away units its own fillable backlog needs.
-// With Yield, a node whose remaining backlog is blocked (fill already ran)
-// treats its units as stranded and coalesces them toward lower-ID demanders.
-func (e *mkEngine) shareable(j int, k uint32) int64 {
-	a := e.Avail(k)
-	if e.cfg.Yield && j < e.ID {
-		return max(0, a)
+// pool is the stock this node can see for a key: its own plus every peer's
+// last reported Avail. allKnown is false while some peer this node has heard
+// from has not yet reported the key; a peer never heard from counts as empty.
+func (e *mkEngine) pool(k uint32) int64 {
+	s := max(0, e.Avail(k))
+	for j := range e.N {
+		if j != e.ID {
+			s += e.peers[j].avail[k]
+		}
 	}
-	return max(0, a-e.need[k])
+	return s
+}
+func (e *mkEngine) allKnown(k uint32) bool {
+	for j := range e.N {
+		if j != e.ID && e.peers[j].epoch != 0 && !e.peers[j].known[k] {
+			return false
+		}
+	}
+	return true
 }
 
-func wire32(v int64) uint32 {
-	if v < 0 || v > math.MaxUint32 {
-		panic("counter exceeds zero-time wire width")
+// plan is the decentralized N-way coalescence step. Walking the backlog in
+// FIFO order against the visible pool, each bundle is
+//   - feasible: every leg fits; it joins this node's claim (reserved only
+//     against claims of worse priority),
+//   - unknown: some leg depends on a peer that has not reported; its legs are
+//     held until it does, so no node gives away units before it can rank,
+//   - infeasible: some leg exceeds the whole cluster's reported stock; it
+//     holds nothing, so a bundle that can never complete cannot strand units
+//     another node's bundle needs.
+//
+// Priorities form a total order (head-bundle missing units, then node ID), so
+// units flow toward one winner per contested key and no cycle can form.
+func (e *mkEngine) plan() {
+	clear(e.claimNeed)
+	clear(e.holdNeed)
+	e.rank = 0
+	if e.healingPeers > 0 {
+		for _, o := range e.backlog {
+			for _, g := range o.Legs {
+				e.holdNeed[g.Key] += g.Qty
+			}
+		}
+		return
 	}
-	return uint32(v)
+	cum := map[uint32]int64{}
+	for _, o := range e.backlog {
+		infeasible, unknown := false, false
+		for _, g := range o.Legs {
+			if cum[g.Key]+g.Qty <= e.pool(g.Key) {
+				continue
+			}
+			if e.allKnown(g.Key) {
+				infeasible = true
+			} else {
+				unknown = true
+			}
+		}
+		switch {
+		case infeasible:
+		case unknown:
+			for _, g := range o.Legs {
+				e.holdNeed[g.Key] += g.Qty
+			}
+		default:
+			var miss int64
+			for _, g := range o.Legs {
+				cum[g.Key] += g.Qty
+				e.claimNeed[g.Key] += g.Qty
+				miss += max(0, g.Qty-max(0, e.Avail(g.Key)))
+			}
+			if e.rank == 0 {
+				e.rank = miss
+			}
+		}
+	}
 }
+
+func better(rank int64, id int, otherRank int64, other int) bool {
+	return rank < otherRank || rank == otherRank && id < other
+}
+
+// allocateGrants distributes shareable stock per contested key in strict
+// (rank, nodeID) priority order across all peers and this node's own feasible
+// claim, rather than in peer-index loop order. Gifts are suppressed while any
+// peer is healing because local availability is then incomplete.
+func (e *mkEngine) allocateGrants() [][]Leg {
+	grants := make([][]Leg, e.N)
+	if e.healingPeers > 0 {
+		return grants
+	}
+	var active []uint32
+	seen := make([]bool, e.Keys)
+	for j := range e.N {
+		if j == e.ID {
+			continue
+		}
+		for k := range e.peers[j].demKeys {
+			if e.peers[j].rank[k] > 0 && !seen[k] {
+				seen[k] = true
+				active = append(active, k)
+			}
+		}
+	}
+	slices.Sort(active)
+	type claimant struct {
+		j          int
+		rank, want int64
+	}
+	var claimants []claimant
+	for _, k := range active {
+		avail := e.Avail(k) - e.holdNeed[k]
+		if avail <= 0 {
+			continue
+		}
+		claimants = claimants[:0]
+		for j := range e.N {
+			if j == e.ID {
+				continue
+			}
+			p := &e.peers[j]
+			if p.rank[k] <= 0 {
+				continue
+			}
+			want := min(p.dem[k]-(e.Sent[j][k]-p.recv[k]), math.MaxInt64-e.Sent[j][k])
+			if want > 0 {
+				claimants = append(claimants, claimant{j: j, rank: p.rank[k], want: want})
+			}
+		}
+		if len(claimants) == 0 {
+			continue
+		}
+		slices.SortFunc(claimants, func(a, b claimant) int {
+			if better(a.rank, a.j, b.rank, b.j) {
+				return -1
+			}
+			return 1
+		})
+		reserved := false
+		for _, c := range claimants {
+			if !reserved && e.rank > 0 && better(e.rank, e.ID, c.rank, c.j) {
+				avail -= e.claimNeed[k]
+				reserved = true
+			}
+			if avail <= 0 {
+				break
+			}
+			give := min(c.want, avail)
+			grants[c.j] = append(grants[c.j], Leg{k, e.Sent[c.j][k] + give})
+			e.stats.GrantedUnits += give
+			avail -= give
+		}
+	}
+	return grants
+}
+
+func (e *mkEngine) advert(k uint32) (dem, rank int64) {
+	if e.rank > 0 {
+		if d := e.claimNeed[k] - max(0, e.Avail(k)); d > 0 {
+			return d, e.rank
+		}
+	}
+	return e.dem(k), 0
+}
+
 func (e *mkEngine) delta(j int, k uint32) KeyDelta {
-	d := e.dem(k)
-	e.advDem[j][k] = d
-	e.planeOpen[j][k] = true
-	e.lastKey[j][k] = e.step
-	return KeyDelta{KeyID: k, Sent: wire32(e.Sent[j][k]), Recv: wire32(e.Recv[j][k]), Ack: wire32(e.peerRecv[j][k]), Avail: int32(wire32(e.Avail(k))), Dem: wire32(d)}
+	p := &e.peers[j]
+	dem, rank := e.advert(k)
+	avail := max(0, e.Avail(k))
+	p.advDem[k], p.advRank[k], p.advAvail[k] = dem, rank, avail
+	p.planeOpen[k] = true
+	p.lastKey[k] = e.step
+	return KeyDelta{KeyID: k, Sent: uint64(e.Sent[j][k]), Recv: uint64(e.recv[j][k]), Ack: uint64(p.recv[k]), Avail: avail, Dem: uint64(dem), Rank: uint64(rank)}
 }
-func (e *mkEngine) frame(j int, deltas []KeyDelta) MultiKeyFrame {
+func (e *mkEngine) frame(j int, deltas []KeyDelta, probe bool) MultiKeyFrame {
+	p := &e.peers[j]
 	e.q++
-	e.lastFrame[j] = e.step
 	e.stats.Frames++
 	e.stats.Deltas += int64(len(deltas))
-	return MultiKeyFrame{From: uint16(e.ID), To: uint16(j), Epoch: uint64(e.Epoch), Q: e.q, Deltas: slices.Clone(deltas)}
+	f := MultiKeyFrame{From: uint16(e.ID), To: uint16(j), Epoch: uint64(e.Epoch), Q: e.q, Echo: p.epoch, Cover: uint64(e.SentKeys[j]), AQ: p.echoP, Deltas: slices.Clone(deltas)}
+	p.needEcho = false
+	if probe {
+		f.P, p.probeQ, p.probeStep = e.q, e.q, e.step
+		e.stats.Probes++
+	}
+	return f
 }
 
 func (e *mkEngine) tick() []MultiKeyFrame {
 	e.step++
 	e.fill()
-	refresh := e.step%mkRefresh == 0
+	e.plan()
+	grantsByPeer := e.allocateGrants()
+	for j, grants := range grantsByPeer {
+		if len(grants) > 0 {
+			e.log(mkRecord{Kind: mkRecSent, A: int64(j), Legs: grants})
+		}
+	}
 	chunk := MKMaxDeltas
 	if e.cfg.PerKeyPlanes {
 		chunk = 1
@@ -479,34 +834,30 @@ func (e *mkEngine) tick() []MultiKeyFrame {
 		if j == e.ID {
 			continue
 		}
-		// Grants: outstanding need at j's last cut minus what is still in flight.
-		var grants []Leg
-		keys := make([]uint32, 0, len(e.demKeys[j]))
-		for k := range e.demKeys[j] {
-			keys = append(keys, k)
+		p := &e.peers[j]
+		refresh := e.step-p.lastRefresh >= p.refreshEvery()
+		if refresh {
+			p.lastRefresh = e.step
 		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			outstanding := e.peerDem[j][k] - (e.Sent[j][k] - e.peerRecv[j][k])
-			if give := min(outstanding, e.shareable(j, k)); give > 0 {
-				grants = append(grants, Leg{k, e.Sent[j][k] + give})
-				e.stats.GrantedUnits += give
-			}
-		}
-		if len(grants) > 0 {
-			e.log(mkRecord{Kind: mkRecSent, A: int64(j), Legs: grants})
-		}
+		grants := grantsByPeer[j]
 		mark := make([]bool, e.Keys)
 		for _, g := range grants {
 			mark[g.Key] = true
 		}
-		for k := range e.echo[j] {
+		for k := range p.echo {
 			mark[k] = true
 		}
-		clear(e.echo[j])
+		clear(p.echo)
+		replay := p.replay
+		p.replay = false
 		for k := range e.Keys {
-			d := e.dem(uint32(k))
-			if d != e.advDem[j][k] || refresh && (d > 0 || e.Sent[j][k] > e.peerRecv[j][k]) {
+			key := uint32(k)
+			dem, rank := e.advert(key)
+			pressured := p.dem[k] > 0
+			if replay && e.Sent[j][k] > 0 ||
+				dem != p.advDem[k] || rank != p.advRank[k] ||
+				pressured && max(0, e.Avail(key)) != p.advAvail[k] ||
+				refresh && (dem > 0 || e.Sent[j][k] > p.recv[k] || pressured) {
 				mark[k] = true
 			}
 		}
@@ -516,20 +867,23 @@ func (e *mkEngine) tick() []MultiKeyFrame {
 				deltas = append(deltas, e.delta(j, uint32(k)))
 			}
 		}
+		probe := p.probeDue(e.step)
 		for len(deltas) > 0 {
 			n := min(chunk, len(deltas))
-			out = append(out, e.frame(j, deltas[:n]))
+			out = append(out, e.frame(j, deltas[:n], probe))
+			probe = false
 			deltas = deltas[n:]
 		}
 		if e.cfg.PerKeyPlanes {
 			for k := range e.Keys {
-				if e.planeOpen[j][k] && !mark[k] && e.step-e.lastKey[j][k] >= mkKeepalive {
-					out = append(out, e.frame(j, []KeyDelta{e.delta(j, uint32(k))}))
+				if p.planeOpen[k] && !mark[k] && e.step-p.lastKey[k] >= mkKeepalive {
+					out = append(out, e.frame(j, []KeyDelta{e.delta(j, uint32(k))}, false))
 					e.stats.Keepalives++
 				}
 			}
-		} else if e.step-e.lastFrame[j] >= mkKeepalive {
-			out = append(out, e.frame(j, nil))
+		}
+		if probe || p.needEcho {
+			out = append(out, e.frame(j, nil, probe))
 			e.stats.Keepalives++
 		}
 	}
@@ -542,39 +896,71 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 		return ErrMKWire
 	}
 	for _, d := range f.Deltas {
-		if int64(d.KeyID) >= int64(e.Keys) || int64(d.Recv) > e.Sent[j][d.KeyID] || int64(d.Ack) > e.Recv[j][d.KeyID] {
+		if int64(d.KeyID) >= int64(e.Keys) || int64(d.Recv) > e.Sent[j][d.KeyID] {
 			return ErrMKWire
 		}
 	}
-	if f.Epoch > e.peerEpoch[j] {
-		e.peerEpoch[j] = f.Epoch
-		clear(e.peerQ[j])
+	p := &e.peers[j]
+	if f.Epoch > p.epoch {
+		// A new incarnation lost every volatile view of this edge: forget its
+		// old cut, re-advertise everything and replay our cumulative Sent.
+		p.epoch = f.Epoch
+		clear(p.q)
+		clear(p.recv)
+		clear(p.dem)
+		clear(p.rank)
+		clear(p.demKeys)
+		clear(p.advDem)
+		clear(p.advRank)
+		for k := range p.advAvail {
+			p.advAvail[k] = -1
+		}
+		p.replay = true
+		p.probeQ = 0
 	}
-	var credits []Leg
+	current := f.Epoch == p.epoch
+	echoed := f.Echo == uint64(e.Epoch)
 	for _, d := range f.Deltas {
 		k := d.KeyID
-		if int64(d.Sent) > e.Recv[j][k] {
-			credits = append(credits, Leg{k, int64(d.Sent)})
-			e.stats.CreditedUnits += int64(d.Sent) - e.Recv[j][k]
+		if s := int64(d.Sent); s > e.recv[j][k] {
+			e.stats.CreditedUnits += s - e.recv[j][k]
+			e.recv[j][k] = s
 		}
 		// Control fields from one delta form a single consistent cut at j.
-		if f.Epoch == e.peerEpoch[j] && f.Q > e.peerQ[j][k] {
-			e.peerQ[j][k] = f.Q
-			e.peerDem[j][k] = int64(d.Dem)
-			e.peerRecv[j][k] = max(e.peerRecv[j][k], int64(d.Recv))
+		if current && f.Q > p.q[k] {
+			p.q[k] = f.Q
+			p.dem[k], p.rank[k], p.avail[k], p.known[k] = int64(d.Dem), int64(d.Rank), d.Avail, true
+			p.recv[k] = max(p.recv[k], int64(d.Recv))
 			if d.Dem > 0 {
-				e.demKeys[j][k] = struct{}{}
+				p.demKeys[k] = struct{}{}
 			} else {
-				delete(e.demKeys[j], k)
+				delete(p.demKeys, k)
 			}
 		}
+		if p.healing && echoed && d.Sent > 0 {
+			p.healed[k] = struct{}{}
+		}
+		if int64(d.Ack) < e.recv[j][k] {
+			p.echo[k] = struct{}{}
+		}
 	}
-	if len(credits) > 0 {
-		e.log(mkRecord{Kind: mkRecRecv, A: int64(j), Legs: credits})
+	if p.healing && current && echoed && uint64(len(p.healed)) >= f.Cover {
+		p.healing, p.healed = false, nil
+		e.healingPeers--
 	}
-	for _, d := range f.Deltas {
-		if int64(d.Ack) < e.Recv[j][d.KeyID] {
-			e.echo[j][d.KeyID] = struct{}{}
+	if current {
+		if echoed && f.AQ != 0 && f.AQ == p.probeQ {
+			sample := float64(max(1, e.step-p.probeStep))
+			if p.rtt == 0 {
+				p.rtt = sample
+			} else {
+				p.rtt += (sample - p.rtt) / 8
+			}
+			p.probeQ, p.backoff = 0, mkBackoffMin
+			e.stats.RTTSamples++
+		}
+		if f.P != 0 {
+			p.echoP, p.needEcho = f.P, true
 		}
 	}
 	return nil
@@ -585,9 +971,10 @@ type mkOp struct {
 	done chan error
 }
 
-// MKWireStats counts node-originated datagrams after canonical re-validation.
+// MKWireStats counts datagrams at the UDP boundary. Datagrams counts send
+// attempts; SendErrors the attempts the kernel refused.
 type MKWireStats struct {
-	Datagrams, Bytes, Validated, SendErrors, Received, Rejected atomic.Int64
+	Datagrams, Bytes, Validated, SendErrors, Received, Rejected, AuthRejected atomic.Int64
 }
 
 type MultiNode struct {
@@ -596,12 +983,23 @@ type MultiNode struct {
 	once         sync.Once
 	closeErr     error
 	Wire         MKWireStats
-	n, keys      int
+	id, n, keys  int
+	auth         *wireAuth
 }
 
 func OpenMulti(c MKConfig) (*MultiNode, error) {
 	if !c.valid() {
 		return nil, errors.New("invalid multi-key config")
+	}
+	var auth *wireAuth
+	if c.WireKey != nil {
+		if len(c.WirePeers) != c.N {
+			return nil, errors.New("invalid wire key configuration")
+		}
+		var err error
+		if auth, err = newWireAuth(c.ClusterID, c.ID, c.WireKey, c.WirePeers); err != nil {
+			return nil, err
+		}
 	}
 	flags := os.O_RDWR | os.O_APPEND
 	if c.Bootstrap {
@@ -616,13 +1014,13 @@ func OpenMulti(c MKConfig) (*MultiNode, error) {
 	}
 	l := newMKLedger(c)
 	w := &mkWAL{file: f, mode: c.Mode, barrier: c.Barrier}
-	if !c.Bootstrap {
-		if l, err = replayMK(f, l, true); err == nil && l.Epoch == 0 {
-			err = errCorrupt
-		}
+	if c.Bootstrap {
+		err = syncDir(c.Dir, c.Barrier)
+	} else if l, err = replayMK(f, l, true, c.Barrier); err == nil && l.Epoch == 0 {
+		err = errCorrupt
 	}
 	if err == nil {
-		r := mkRecord{Kind: mkRecEpoch, A: l.Epoch + 1, Legs: []Leg{{0, int64(c.ID) + 1}, {1, int64(c.N)}, {2, int64(c.Keys)}}}
+		r := mkRecord{Kind: mkRecEpoch, A: l.Epoch + 1, Legs: l.identity}
 		if err = l.apply(r); err == nil {
 			err = w.commit([]mkRecord{r})
 		}
@@ -631,7 +1029,7 @@ func OpenMulti(c MKConfig) (*MultiNode, error) {
 		f.Close()
 		return nil, err
 	}
-	m := &MultiNode{queue: make(chan mkOp, 1024), stop: make(chan struct{}), closed: make(chan struct{}), n: c.N, keys: c.Keys}
+	m := &MultiNode{queue: make(chan mkOp, 1024), stop: make(chan struct{}), closed: make(chan struct{}), id: c.ID, n: c.N, keys: c.Keys, auth: auth}
 	go m.serve(w, newMKEngine(c, l, w.syncs))
 	return m, nil
 }
@@ -694,28 +1092,38 @@ func (m *MultiNode) do(run func(*mkEngine) error) error {
 }
 func (m *MultiNode) Close() error { m.once.Do(func() { close(m.stop) }); <-m.closed; return m.closeErr }
 
-func (e *mkEngine) known(id int64, legs []Leg) (bool, error) {
-	if id <= 0 || !validLegs(legs, e.Keys) {
-		return false, ErrOrder
+// known classifies an order ID: already filled with the same legs (done),
+// already queued with the same legs (queued), or new. Anything conflicting,
+// cancelled or out of bounds is ErrOrder.
+func (e *mkEngine) known(id int64, legs []Leg) (done, queued bool, err error) {
+	if id <= 0 || !validBundle(legs, e.Keys) || e.Cancelled[id] {
+		return false, false, ErrOrder
 	}
 	if old := e.Orders[id]; old != nil {
-		if !slices.Equal(old, legs) {
-			return false, ErrOrder
-		}
-		return true, nil
+		return slices.Equal(old, legs), false, orderConflict(old, legs)
 	}
-	if e.queued[id] {
-		return false, ErrOrder
+	if old := e.Intents[id]; old != nil {
+		return false, slices.Equal(old, legs), orderConflict(old, legs)
 	}
-	return false, nil
+	return false, false, nil
+}
+func orderConflict(old, legs []Leg) error {
+	if !slices.Equal(old, legs) {
+		return ErrOrder
+	}
+	return nil
 }
 
 // ConsumeGroup atomically consumes every leg in ONE WAL record or none (ErrQuota).
 func (m *MultiNode) ConsumeGroup(id int64, legs []Leg) error {
 	legs = slices.Clone(legs)
 	return m.do(func(e *mkEngine) error {
-		if done, err := e.known(id, legs); done || err != nil {
+		done, queued, err := e.known(id, legs)
+		if done || err != nil {
 			return err
+		}
+		if queued {
+			return ErrOrder
 		}
 		if !e.feasible(legs) {
 			return ErrQuota
@@ -725,18 +1133,43 @@ func (m *MultiNode) ConsumeGroup(id int64, legs []Leg) error {
 	})
 }
 
-// SubmitGroups fills each bundle atomically now if possible, otherwise queues
-// it; queued legs become advertised demand and fill when credit arrives.
+// SubmitGroups validates the whole batch first, so a bad order rejects the
+// batch without logging anything. Each bundle then fills atomically now if
+// possible, otherwise its intent is logged and queued: queued legs become
+// advertised demand and fill when credit arrives, across restarts. Retrying
+// an order that is already filled or queued with the same legs is a no-op.
 func (m *MultiNode) SubmitGroups(orders []GroupOrder) (filled int, err error) {
 	orders = slices.Clone(orders)
 	for i := range orders {
 		orders[i].Legs = slices.Clone(orders[i].Legs)
 	}
 	err = m.do(func(e *mkEngine) error {
+		seen := make(map[int64][]Leg, len(orders))
+		added := map[uint32]int64{}
 		for _, o := range orders {
-			if done, err := e.known(o.ID, o.Legs); err != nil {
+			done, queued, err := e.known(o.ID, o.Legs)
+			if err != nil {
 				return err
-			} else if done {
+			}
+			if prev, dup := seen[o.ID]; dup {
+				if !slices.Equal(prev, o.Legs) {
+					return ErrOrder
+				}
+				continue
+			}
+			seen[o.ID] = o.Legs
+			if done || queued {
+				continue
+			}
+			for _, g := range o.Legs {
+				if e.need[g.Key] > math.MaxInt64-added[g.Key]-g.Qty {
+					return ErrOrder
+				}
+				added[g.Key] += g.Qty
+			}
+		}
+		for _, o := range orders {
+			if done, queued, _ := e.known(o.ID, o.Legs); done || queued {
 				continue
 			}
 			if e.feasible(o.Legs) {
@@ -744,8 +1177,8 @@ func (m *MultiNode) SubmitGroups(orders []GroupOrder) (filled int, err error) {
 				filled++
 				continue
 			}
+			e.log(mkRecord{Kind: mkRecIntent, A: o.ID, Legs: o.Legs})
 			e.backlog = append(e.backlog, o)
-			e.queued[o.ID] = true
 			for _, g := range o.Legs {
 				e.need[g.Key] += g.Qty
 			}
@@ -753,6 +1186,25 @@ func (m *MultiNode) SubmitGroups(orders []GroupOrder) (filled int, err error) {
 		return nil
 	})
 	return
+}
+
+// CancelGroup withdraws a queued bundle durably; retrying is a no-op.
+func (m *MultiNode) CancelGroup(id int64) error {
+	return m.do(func(e *mkEngine) error {
+		if e.Cancelled[id] {
+			return nil
+		}
+		legs := e.Intents[id]
+		if legs == nil {
+			return ErrOrder
+		}
+		e.log(mkRecord{Kind: mkRecCancel, A: id})
+		e.backlog = slices.DeleteFunc(e.backlog, func(o GroupOrder) bool { return o.ID == id })
+		for _, g := range legs {
+			e.need[g.Key] -= g.Qty
+		}
+		return nil
+	})
 }
 
 // ReleaseGroup refunds a filled bundle by growing Returned; idempotent.
@@ -775,7 +1227,8 @@ func (m *MultiNode) Tick() (out []MultiKeyFrame, err error) {
 	return
 }
 
-// ReceiveBatch applies many frames under one WAL barrier; malformed frames are counted and skipped.
+// ReceiveBatch applies many already authenticated frames under one WAL
+// barrier; inconsistent frames are counted and skipped.
 func (m *MultiNode) ReceiveBatch(frames []MultiKeyFrame) (rejected int, err error) {
 	err = m.do(func(e *mkEngine) error {
 		for _, f := range frames {
@@ -791,14 +1244,16 @@ func (m *MultiNode) ReceiveBatch(frames []MultiKeyFrame) (rejected int, err erro
 
 func (m *MultiNode) Snapshot() (s MKState, err error) {
 	err = m.do(func(e *mkEngine) error {
-		s = MKState{ID: e.ID, Epoch: e.Epoch, Syncs: e.syncs, Avail: make([]int64, e.Keys), Need: slices.Clone(e.need), Dem: make([]int64, e.Keys), Consumed: slices.Clone(e.Consumed), Returned: slices.Clone(e.Returned), Sent: make([][]int64, e.N), Recv: make([][]int64, e.N), Orders: make(map[int64][]Leg, len(e.Orders)), Released: make(map[int64]bool, len(e.Released)), Backlog: len(e.backlog), Stats: e.stats}
+		s = MKState{ID: e.ID, Epoch: e.Epoch, Syncs: e.syncs, Rank: e.rank, Avail: make([]int64, e.Keys), Need: slices.Clone(e.need), Dem: make([]int64, e.Keys), Consumed: slices.Clone(e.Consumed), Returned: slices.Clone(e.Returned), Sent: make([][]int64, e.N), Recv: make([][]int64, e.N), Orders: make(map[int64][]Leg, len(e.Orders)), Released: make(map[int64]bool, len(e.Released)), Backlog: len(e.backlog), Healing: make([]bool, e.N), RTT: make([]float64, e.N), Stats: e.stats}
 		for k := range e.Keys {
 			s.Avail[k] = e.Avail(uint32(k))
 			s.Dem[k] = e.dem(uint32(k))
 		}
 		for j := range e.N {
 			s.Sent[j] = slices.Clone(e.MKLedger.Sent[j])
-			s.Recv[j] = slices.Clone(e.MKLedger.Recv[j])
+			s.Recv[j] = slices.Clone(e.recv[j])
+			s.Healing[j] = e.peers[j].healing
+			s.RTT[j] = e.peers[j].rtt
 		}
 		for id, legs := range e.Orders {
 			s.Orders[id] = legs
@@ -811,35 +1266,66 @@ func (m *MultiNode) Snapshot() (s MKState, err error) {
 	return
 }
 
-// RunUDP drives the node over one UDP socket. All traffic goes through route
-// (direct peer fan-in is not needed for the tests). The ticker is a local
+// RunUDP drives the node over one UDP socket. With one route per node traffic
+// is direct; a single route selects a keyless loopback relay. Every datagram
+// is authenticated before any field of it is trusted. The ticker is a local
 // scheduler only; nothing time-derived is ever written to the wire.
-func (m *MultiNode) RunUDP(ctx context.Context, conn *net.UDPConn, route *net.UDPAddr, tick time.Duration) error {
+func (m *MultiNode) RunUDP(ctx context.Context, conn *net.UDPConn, routes []*net.UDPAddr, tick time.Duration) error {
+	if m.auth == nil {
+		return errors.New("wire authentication not configured")
+	}
+	if tick <= 0 || len(routes) != m.n && len(routes) != 1 {
+		return errors.New("invalid scheduler or route configuration")
+	}
+	route := func(j int) *net.UDPAddr {
+		if len(routes) == 1 {
+			return routes[0]
+		}
+		return routes[j]
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
 	incoming := make(chan MultiKeyFrame, 4096)
 	failed := make(chan error, 1)
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		buf := make([]byte, 65536)
+	wg.Go(func() {
+		buf := make([]byte, 2048)
 		for {
 			size, src, err := conn.ReadFromUDP(buf)
 			if err != nil {
-				failed <- err
+				if ctx.Err() == nil {
+					failed <- err
+				}
 				return
 			}
-			f, err := ValidateMultiKeyZeroTimeFrame(buf[:size], m.n, m.keys)
-			if err != nil || src.Port != route.Port || !src.IP.Equal(route.IP) {
+			m.Wire.Received.Add(1)
+			if size < mkHeaderSize+WireTagSize || size > MKMaxDatagram {
 				m.Wire.Rejected.Add(1)
 				continue
 			}
-			m.Wire.Received.Add(1)
+			from := int(binary.BigEndian.Uint16(buf[3:]))
+			payload, ok := m.auth.open(from, buf[:size])
+			if !ok {
+				m.Wire.AuthRejected.Add(1)
+				continue
+			}
+			f, err := ValidateMultiKeyZeroTimeFrame(payload, m.n, m.keys)
+			if err != nil || int(f.To) != m.id || src.Port != route(from).Port || !src.IP.Equal(route(from).IP) {
+				m.Wire.Rejected.Add(1)
+				continue
+			}
 			select {
 			case incoming <- f:
-			case <-done:
+			case <-ctx.Done():
 				return
 			}
 		}
-	}()
+	})
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	for {
@@ -879,12 +1365,14 @@ func (m *MultiNode) RunUDP(ctx context.Context, conn *net.UDPConn, route *net.UD
 				return err
 			}
 			m.Wire.Validated.Add(1)
-			if _, err = conn.WriteToUDP(b, route); err != nil {
-				m.Wire.SendErrors.Add(1) // e.g. ENOBUFS on a loopback burst: an ordinary loss
+			m.Wire.Datagrams.Add(1)
+			// A refused send (ENOBUFS on a loopback burst) is an ordinary
+			// loss healed by the next cumulative frame.
+			if _, err = conn.WriteToUDP(m.auth.seal(int(f.To), b), route(int(f.To))); err != nil {
+				m.Wire.SendErrors.Add(1)
 				continue
 			}
-			m.Wire.Datagrams.Add(1)
-			m.Wire.Bytes.Add(int64(len(b)))
+			m.Wire.Bytes.Add(int64(len(b) + WireTagSize))
 		}
 	}
 }

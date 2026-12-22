@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ecdh"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,7 +29,7 @@ func main() {
 func run() error {
 	var c field.Config
 	var rate float64
-	var routes, bind string
+	var routes, bind, keyFile, peerKeys string
 	flag.IntVar(&c.ID, "id", 0, "node ID")
 	flag.IntVar(&c.N, "n", 2, "cluster size")
 	flag.Int64Var(&c.Initial, "initial", 0, "local quota")
@@ -36,8 +38,33 @@ func run() error {
 	flag.StringVar(&routes, "routes", "", "comma-separated UDP peers in ID order or a single proxy")
 	flag.StringVar(&bind, "udp", "127.0.0.1:0", "local UDP address")
 	flag.BoolVar(&c.Bootstrap, "bootstrap", false, "create a new WAL for first issuance only")
+	flag.StringVar(&c.ClusterID, "cluster", "", "cluster ID bound into every wire tag")
+	flag.StringVar(&keyFile, "key", "", "file holding this node's hex X25519 private key")
+	flag.StringVar(&peerKeys, "peers", "", "comma-separated hex X25519 public keys in ID order")
 	flag.Parse()
 	c.Mode = field.ModeGroupCommit
+	raw, err := os.ReadFile(keyFile)
+	if err != nil {
+		return errors.New("unreadable wire key file")
+	}
+	seed, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return errors.New("invalid wire key encoding")
+	}
+	if c.WireKey, err = ecdh.X25519().NewPrivateKey(seed); err != nil {
+		return errors.New("invalid wire key")
+	}
+	for _, v := range strings.Split(peerKeys, ",") {
+		b, err := hex.DecodeString(v)
+		if err != nil {
+			return errors.New("invalid peer key encoding")
+		}
+		pub, err := ecdh.X25519().NewPublicKey(b)
+		if err != nil {
+			return errors.New("invalid peer key")
+		}
+		c.WirePeers = append(c.WirePeers, pub)
+	}
 	var peers []*net.UDPAddr
 	for _, v := range strings.Split(routes, ",") {
 		a, err := net.ResolveUDPAddr("udp4", v)
@@ -75,6 +102,12 @@ func run() error {
 			return
 		}
 		json.NewEncoder(w).Encode(s)
+	})
+	mux.HandleFunc("GET /wire", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]int64{
+			"datagrams": n.Wire.Datagrams.Load(), "send_errors": n.Wire.SendErrors.Load(), "received": n.Wire.Received.Load(),
+			"rejected": n.Wire.Rejected.Load(), "auth_rejected": n.Wire.AuthRejected.Load(),
+		})
 	})
 	mux.HandleFunc("POST /consume/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)

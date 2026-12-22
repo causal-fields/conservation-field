@@ -3,6 +3,8 @@ package field
 import (
 	"container/heap"
 	"context"
+	"crypto/ecdh"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -14,9 +16,10 @@ import (
 	"time"
 )
 
-// mkProxy is a ledger-less loopback fault injector: asymmetric latency,
-// random jitter, drops and duplicates. It re-validates every node-originated
-// datagram with ValidateMultiKeyZeroTimeFrame.
+// mkProxy is a ledger-less, keyless loopback fault injector: asymmetric
+// latency, random jitter, drops and duplicates. It re-validates the payload of
+// every node-originated datagram with ValidateMultiKeyZeroTimeFrame and
+// forwards the authenticated datagram unchanged.
 type mkProxyStats struct {
 	Captured, ZeroTimeOK, Bad, Dropped, Duplicated, Forwarded, Bytes, Empty, MaxSize int
 }
@@ -33,10 +36,16 @@ func (q mkQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
 func (q *mkQueue) Push(x any)        { *q = append(*q, x.(mkDelayed)) }
 func (q *mkQueue) Pop() any          { o := *q; x := o[len(o)-1]; *q = o[:len(o)-1]; return x }
 
+type mkRawDatagram struct {
+	raw  []byte
+	port int
+}
+
 type mkProxy struct {
 	conn    *net.UDPConn
 	n, keys int
 	addrs   []*net.UDPAddr
+	rawCh   chan mkRawDatagram
 	mu      sync.Mutex
 	rng     *rand.Rand
 	queue   mkQueue
@@ -49,28 +58,40 @@ type mkProxy struct {
 func newMKProxy(t *testing.T, n, keys int, seed uint64) *mkProxy {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	check(t, err)
-	conn.SetReadBuffer(8 << 20)
-	conn.SetWriteBuffer(8 << 20)
-	p := &mkProxy{conn: conn, n: n, keys: keys, addrs: make([]*net.UDPAddr, n), rng: rand.New(rand.NewPCG(seed, 0x5eed)), wake: make(chan struct{}, 1), done: make(chan struct{})}
+	check(t, conn.SetReadBuffer(4<<20))
+	_ = conn.SetReadBuffer(7 << 20)
+	check(t, conn.SetWriteBuffer(4<<20))
+	p := &mkProxy{conn: conn, n: n, keys: keys, addrs: make([]*net.UDPAddr, n), rawCh: make(chan mkRawDatagram, 65536), rng: rand.New(rand.NewPCG(seed, 0x5eed)), wake: make(chan struct{}, 1), done: make(chan struct{})}
 	p.wg.Go(p.readLoop)
+	p.wg.Go(p.ingestLoop)
 	p.wg.Go(p.sendLoop)
 	t.Cleanup(func() { close(p.done); conn.Close(); p.wg.Wait() })
 	return p
 }
 func (p *mkProxy) snapshot() mkProxyStats { p.mu.Lock(); defer p.mu.Unlock(); return p.stats }
 func (p *mkProxy) readLoop() {
-	buf := make([]byte, 65536)
+	defer close(p.rawCh)
+	buf := make([]byte, 2048)
 	for {
 		size, src, err := p.conn.ReadFromUDP(buf)
 		if err != nil {
 			return
 		}
-		raw := slices.Clone(buf[:size])
-		f, err := ValidateMultiKeyZeroTimeFrame(raw, p.n, p.keys)
+		p.rawCh <- mkRawDatagram{raw: slices.Clone(buf[:size]), port: src.Port}
+	}
+}
+func (p *mkProxy) ingestLoop() {
+	for pkt := range p.rawCh {
+		raw := pkt.raw
+		size := len(raw)
+		f, err := MultiKeyFrame{}, ErrMKWire
+		if size >= WireTagSize {
+			f, err = ValidateMultiKeyZeroTimeFrame(raw[:size-WireTagSize], p.n, p.keys)
+		}
 		p.mu.Lock()
 		p.stats.Captured++
 		p.stats.MaxSize = max(p.stats.MaxSize, size)
-		if err != nil || p.addrs[f.From] == nil || p.addrs[f.From].Port != src.Port {
+		if err != nil || p.addrs[f.From] == nil || p.addrs[f.From].Port != pkt.port {
 			p.stats.Bad++
 			p.mu.Unlock()
 			continue
@@ -148,13 +169,40 @@ type mkFabric struct {
 	wg     sync.WaitGroup
 }
 
+// testWireKeys derives deterministic X25519 keys so a test cluster can be
+// reopened with the same pairwise UDP keys.
+func testWireKeys(t *testing.T, n int) ([]*ecdh.PrivateKey, []*ecdh.PublicKey) {
+	t.Helper()
+	privs := make([]*ecdh.PrivateKey, n)
+	pubs := make([]*ecdh.PublicKey, n)
+	for i := range n {
+		seed := sha256.Sum256(fmt.Appendf([]byte("test-wire-key"), "%d", i))
+		priv, err := ecdh.X25519().NewPrivateKey(seed[:])
+		check(t, err)
+		privs[i], pubs[i] = priv, priv.PublicKey()
+	}
+	return privs, pubs
+}
+
+const mkTestCluster = "mk-test-cluster"
+
+// keyMK gives every config the cluster's wire identity, in place.
+func keyMK(t *testing.T, cfgs []MKConfig) {
+	t.Helper()
+	privs, pubs := testWireKeys(t, len(cfgs))
+	for i := range cfgs {
+		cfgs[i].ClusterID, cfgs[i].WireKey, cfgs[i].WirePeers = mkTestCluster, privs[i], pubs
+	}
+}
+
 func newMKFabric(t *testing.T, cfgs []MKConfig, seed uint64) *mkFabric {
+	keyMK(t, cfgs)
 	f := &mkFabric{t: t, cfgs: cfgs, proxy: newMKProxy(t, len(cfgs), cfgs[0].Keys, seed)}
 	for i, c := range cfgs {
 		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		check(t, err)
-		conn.SetReadBuffer(8 << 20)
-		conn.SetWriteBuffer(8 << 20)
+		check(t, conn.SetReadBuffer(4<<20))
+		check(t, conn.SetWriteBuffer(4<<20))
 		f.conns = append(f.conns, conn)
 		f.proxy.mu.Lock()
 		f.proxy.addrs[i] = conn.LocalAddr().(*net.UDPAddr)
@@ -170,10 +218,10 @@ func newMKFabric(t *testing.T, cfgs []MKConfig, seed uint64) *mkFabric {
 func (f *mkFabric) run(tick time.Duration) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
-	route := f.proxy.conn.LocalAddr().(*net.UDPAddr)
+	routes := []*net.UDPAddr{f.proxy.conn.LocalAddr().(*net.UDPAddr)}
 	for i, n := range f.nodes {
 		f.wg.Go(func() {
-			if err := n.RunUDP(ctx, f.conns[i], route, tick); err != nil && !errors.Is(err, net.ErrClosed) {
+			if err := n.RunUDP(ctx, f.conns[i], routes, tick); err != nil && !errors.Is(err, net.ErrClosed) {
 				f.t.Errorf("node %d RunUDP: %v", i, err)
 			}
 		})
@@ -281,20 +329,32 @@ func auditMK(t *testing.T, f *mkFabric, final []MKState) {
 			t.Fatalf("node %d WAL replay mismatch", i)
 		}
 		for j := range c.N {
-			if !slices.Equal(l.Sent[j], final[i].Sent[j]) || !slices.Equal(l.Recv[j], final[i].Recv[j]) {
+			if !slices.Equal(l.Sent[j], final[i].Sent[j]) {
 				t.Fatalf("node %d edge %d WAL replay mismatch", i, j)
 			}
 		}
 	}
-	// Restart one node from disk: epoch advances, every counter survives.
+	// Restart one node from disk: durable counters survive; received units
+	// are volatile, so availability may only under-report while every peer
+	// edge is healing.
 	c := f.cfgs[0]
 	n, err := OpenMulti(c)
 	check(t, err)
 	s, err := n.Snapshot()
 	check(t, err)
 	check(t, n.Close())
-	if s.Epoch != 2 || !slices.Equal(s.Avail, final[0].Avail) || !slices.Equal(s.Consumed, final[0].Consumed) || !slices.Equal(s.Returned, final[0].Returned) {
+	if s.Epoch != 2 || !slices.Equal(s.Consumed, final[0].Consumed) || !slices.Equal(s.Returned, final[0].Returned) {
 		t.Fatal("restart lost state")
+	}
+	for k := range s.Avail {
+		if s.Avail[k] > final[0].Avail[k] {
+			t.Fatalf("restart over-reports key %d: %d > %d", k, s.Avail[k], final[0].Avail[k])
+		}
+	}
+	for j := range c.N {
+		if j != c.ID && (!s.Healing[j] || slices.ContainsFunc(s.Recv[j], func(v int64) bool { return v != 0 })) {
+			t.Fatalf("restart edge %d not healing from zero", j)
+		}
 	}
 }
 
@@ -302,7 +362,7 @@ func TestMultiKeyZeroTimeWire(t *testing.T) {
 	for _, typ := range []reflect.Type{reflect.TypeFor[KeyDelta](), reflect.TypeFor[MultiKeyFrame]()} {
 		for f := range typ.Fields() {
 			switch f.Type.Kind() {
-			case reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Int32:
+			case reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Int64:
 			case reflect.Slice:
 				if f.Type.Elem() != reflect.TypeFor[KeyDelta]() {
 					t.Fatal(f)
@@ -312,13 +372,13 @@ func TestMultiKeyZeroTimeWire(t *testing.T) {
 			}
 		}
 	}
-	full := MultiKeyFrame{From: 1, To: 2, Epoch: 1, Q: 9}
+	full := MultiKeyFrame{From: 1, To: 2, Epoch: 1, Q: 9, Echo: 4, Cover: 2, P: 9, AQ: 3}
 	for k := range MKMaxDeltas {
-		full.Deltas = append(full.Deltas, KeyDelta{KeyID: uint32(3 * k), Sent: 5, Recv: 2, Ack: 1, Avail: 7, Dem: 3})
+		full.Deltas = append(full.Deltas, KeyDelta{KeyID: uint32(3 * k), Sent: 5, Recv: 2, Ack: 1, Avail: 7, Dem: 3, Rank: 2})
 	}
 	b, err := full.MarshalBinary()
 	check(t, err)
-	if len(b) > MKMaxDatagram {
+	if len(b)+WireTagSize > MKMaxDatagram {
 		t.Fatal(len(b))
 	}
 	got, err := ValidateMultiKeyZeroTimeFrame(b, 3, 1000)
@@ -329,8 +389,10 @@ func TestMultiKeyZeroTimeWire(t *testing.T) {
 	unsorted := slices.Clone(b)
 	copy(unsorted[mkHeaderSize:], b[mkHeaderSize+mkDeltaSize:mkHeaderSize+mkDeltaSize+4])
 	negative := slices.Clone(b)
-	negative[mkHeaderSize+16] = 0x80
-	for name, bad := range map[string][]byte{"trailing": append(slices.Clone(b), 0), "short": b[:len(b)-1], "magic": append([]byte("TS"), b[2:]...), "unsorted": unsorted, "negative": negative, "keyrange": b} {
+	negative[mkHeaderSize+28] = 0x80 // Avail sign bit
+	huge := slices.Clone(b)
+	huge[mkHeaderSize+4] = 0x80 // Sent above MaxInt64
+	for name, bad := range map[string][]byte{"trailing": append(slices.Clone(b), 0), "short": b[:len(b)-1], "magic": append([]byte("TS"), b[2:]...), "unsorted": unsorted, "negative": negative, "huge": huge, "keyrange": b} {
 		keys := 1000
 		if name == "keyrange" {
 			keys = 3
@@ -344,7 +406,12 @@ func TestMultiKeyZeroTimeWire(t *testing.T) {
 	if _, err := over.MarshalBinary(); err == nil {
 		t.Fatal("frame above MTU budget accepted")
 	}
-	t.Logf("header=%dB delta=%dB max_deltas/frame=%d max_frame=%dB <= %dB, fields all integer, canonical re-encode enforced", mkHeaderSize, mkDeltaSize, MKMaxDeltas, len(b), MKMaxDatagram)
+	for name, d := range map[string]KeyDelta{"ack>sent": {Sent: 1, Ack: 2}, "negative avail": {Avail: -1}, "dem>int64": {Dem: 1 << 63}} {
+		if _, err := (MultiKeyFrame{From: 0, To: 1, Epoch: 1, Q: 1, Deltas: []KeyDelta{d}}).MarshalBinary(); err == nil {
+			t.Fatal("encoded", name)
+		}
+	}
+	t.Logf("header=%dB delta=%dB max_deltas/frame=%d max_frame=%dB+%dB tag <= %dB, fields all integer within int64, canonical re-encode enforced", mkHeaderSize, mkDeltaSize, MKMaxDeltas, len(b), WireTagSize, MKMaxDatagram)
 }
 
 type mkFabricResult struct {
@@ -392,7 +459,7 @@ func runSKUFabric(t *testing.T, perKey bool) mkFabricResult {
 	})
 	f.halt() // freeze emitters so engine and wire counters are read at one cut
 	final := f.snaps()
-	r := mkFabricResult{drain: drain, proxy: f.proxy.snapshot()}
+	r := mkFabricResult{drain: drain}
 	for i, n := range f.nodes {
 		r.datagrams += n.Wire.Datagrams.Load()
 		r.bytes += n.Wire.Bytes.Load()
@@ -401,6 +468,19 @@ func runSKUFabric(t *testing.T, perKey bool) mkFabricResult {
 		r.deltas += final[i].Stats.Deltas
 		r.frames += final[i].Stats.Frames
 		r.syncs += final[i].Syncs
+	}
+	// Drain the proxy: every datagram the kernel accepted must be captured
+	// and every captured datagram must validate.
+	sent := r.datagrams - r.sendErrors
+	for deadline := time.Now().Add(10 * time.Second); int64(f.proxy.snapshot().Captured) < sent; {
+		if time.Now().After(deadline) {
+			t.Fatalf("proxy captured %d of %d accepted datagrams", f.proxy.snapshot().Captured, sent)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	r.proxy = f.proxy.snapshot()
+	if int64(r.proxy.Captured) != sent || r.proxy.ZeroTimeOK != r.proxy.Captured {
+		t.Fatalf("captured=%d datagrams-sendErrors=%d zero_time_ok=%d", r.proxy.Captured, sent, r.proxy.ZeroTimeOK)
 	}
 	// Oversell probes: every SKU is exhausted everywhere.
 	for i, n := range f.nodes {
@@ -475,10 +555,10 @@ func TestCoupledVectorGroupsDualMonotone(t *testing.T) {
 	bundle := []Leg{{0, 1}, {1, 1}, {2, 1}, {3, 1}}
 	initial := [][]int64{{20, 0, 20, 0}, {0, 20, 0, 20}}
 	demand := []int{20, 8} // bundles requested at node 0 and node 1
-	mk := func(yield bool) []MKConfig {
+	mk := func() []MKConfig {
 		var cfgs []MKConfig
 		for i := range 2 {
-			cfgs = append(cfgs, MKConfig{ID: i, N: 2, Keys: keys, Initial: slices.Clone(initial[i]), Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, Yield: yield})
+			cfgs = append(cfgs, MKConfig{ID: i, N: 2, Keys: keys, Initial: slices.Clone(initial[i]), Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync})
 		}
 		return cfgs
 	}
@@ -494,7 +574,7 @@ func TestCoupledVectorGroupsDualMonotone(t *testing.T) {
 	settled := func(s []MKState) bool { return inflight(s) == 0 }
 
 	// A. Independent per-key legs: each leg is its own single-key order.
-	cfgs := mk(false)
+	cfgs := mk()
 	f := newMKFabric(t, cfgs, 7)
 	for i, n := range f.nodes {
 		var orders []GroupOrder
@@ -524,7 +604,7 @@ func TestCoupledVectorGroupsDualMonotone(t *testing.T) {
 	t.Logf("Independent per-key legs: complete_bundles=%d/28 partial_bundles=%d stranded_units_in_partial_holds=%d backlog_legs=%d+%d ZeroTimeOK=%d/%d dropped=%d oversell=0", ic, ip, is, indep[0].Backlog, indep[1].Backlog, pi.ZeroTimeOK, pi.Captured, pi.Dropped)
 
 	// B. Coupled vector groups with dual-monotone release.
-	cfgs = mk(true)
+	cfgs = mk()
 	f = newMKFabric(t, cfgs, 11)
 	for i, n := range f.nodes {
 		var orders []GroupOrder
@@ -599,4 +679,417 @@ func TestCoupledVectorGroupsDualMonotone(t *testing.T) {
 		t.Fatal(fmt.Sprintf("independent=%d stranded=%d", ic, is))
 	}
 	t.Logf("verdict: independent per-key strands %d units in %d partial bundles (%d complete); coupled vector coalescence completes 20/20 (max possible) with 0 stranded", is, ip, ic)
+}
+
+func runDirectMKCluster(t *testing.T, initial [][]int64) ([]*MultiNode, []MKConfig, []*net.UDPConn, []*net.UDPAddr, func()) {
+	t.Helper()
+	n := len(initial)
+	keys := len(initial[0])
+	cfgs := make([]MKConfig, n)
+	for i := range n {
+		cfgs[i] = MKConfig{
+			ID:        i,
+			N:         n,
+			Keys:      keys,
+			Initial:   slices.Clone(initial[i]),
+			Dir:       scratch(t),
+			Mode:      ModeGroupCommit,
+			Barrier:   SyncFullFsync,
+			Bootstrap: true,
+		}
+	}
+	keyMK(t, cfgs)
+	nodes := make([]*MultiNode, n)
+	conns := make([]*net.UDPConn, n)
+	routes := make([]*net.UDPAddr, n)
+	for i, c := range cfgs {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		check(t, err)
+		conns[i] = conn
+		routes[i] = conn.LocalAddr().(*net.UDPAddr)
+		m, err := OpenMulti(c)
+		check(t, err)
+		nodes[i] = m
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for i, m := range nodes {
+		wg.Go(func() {
+			if err := m.RunUDP(ctx, conns[i], routes, 3*time.Millisecond); err != nil && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("node %d RunUDP: %v", i, err)
+			}
+		})
+	}
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			wg.Wait()
+			for _, c := range conns {
+				_ = c.Close()
+			}
+			for _, m := range nodes {
+				_ = m.Close()
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return nodes, cfgs, conns, routes, stop
+}
+
+func TestMultiKeyAntiStarvationAndPriorityOrder(t *testing.T) {
+	t.Run("A_3node_impossible_bundle_counterexample", func(t *testing.T) {
+		// Exact 3-node anti-starvation counterexample over direct peer-to-peer UDP:
+		// Node 0 requests impossible {Key0, Key1, Key2} (cluster Key2 stock == 0),
+		// while Node 1 [1,0,0] and Node 2 [0,1,0] can complete {Key0, Key1}.
+		// A static j < ID drain hierarchy would let Node 0 drain Key0 + Key1 and
+		// strand both units; causal feasibility + rank coalescence completes {Key0, Key1}
+		// with zero units drained by Node 0.
+		nodes, cfgs, _, _, stop := runDirectMKCluster(t, [][]int64{
+			{0, 0, 0},
+			{1, 0, 0},
+			{0, 1, 0},
+		})
+		defer stop()
+
+		_, err := nodes[0].SubmitGroups([]GroupOrder{{1, []Leg{{0, 1}, {1, 1}, {2, 1}}}})
+		check(t, err)
+		_, err = nodes[1].SubmitGroups([]GroupOrder{{2, []Leg{{0, 1}, {1, 1}}}})
+		check(t, err)
+		_, err = nodes[2].SubmitGroups([]GroupOrder{{3, []Leg{{0, 1}, {1, 1}}}})
+		check(t, err)
+
+		deadline := time.Now().Add(10 * time.Second)
+		var snaps []MKState
+		for {
+			snaps = make([]MKState, 3)
+			for i, m := range nodes {
+				s, err := m.Snapshot()
+				check(t, err)
+				snaps[i] = s
+			}
+			if len(snaps[1].Orders)+len(snaps[2].Orders) == 1 && inflight(snaps) == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("3-node coalescence timed out: s0=%+v s1=%+v s2=%+v", snaps[0], snaps[1], snaps[2])
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(snaps[0].Orders) != 0 || snaps[0].Backlog != 1 || snaps[0].Stats.CreditedUnits != 0 {
+			t.Fatalf("impossible bundle on Node 0 drained stock: %+v", snaps[0])
+		}
+		if len(snaps[1].Orders) != 1 || len(snaps[2].Orders) != 0 {
+			t.Fatalf("expected Node 1 (rank=1, id=1) to beat Node 2 (rank=1, id=2): s1=%d s2=%d", len(snaps[1].Orders), len(snaps[2].Orders))
+		}
+		checkMass(t, snaps, cfgs)
+		t.Logf("3-node counterexample A1 (Node 0 [0,0,0] impossible {0,1,2}): Node 0 credited=%d, Node 1 completed {0,1} (orders=%d), stranded=0",
+			snaps[0].Stats.CreditedUnits, len(snaps[1].Orders))
+
+		// Counterexample A2: Node 0 itself starts holding Key0 [1,0,0] with an
+		// impossible {Key0, Key1, Key2} bundle at the head of its queue, while
+		// Node 2 [0,1,0] requests {Key0, Key1}. Node 0 must not hold Key0 once
+		// cluster Key2 is known to be 0; it releases Key0 to Node 2 so {Key0, Key1} fills.
+		nodes2, cfgs2, _, _, stop2 := runDirectMKCluster(t, [][]int64{
+			{1, 0, 0},
+			{0, 0, 0},
+			{0, 1, 0},
+		})
+		defer stop2()
+
+		_, err = nodes2[0].SubmitGroups([]GroupOrder{{10, []Leg{{0, 1}, {1, 1}, {2, 1}}}})
+		check(t, err)
+		_, err = nodes2[2].SubmitGroups([]GroupOrder{{20, []Leg{{0, 1}, {1, 1}}}})
+		check(t, err)
+
+		for {
+			snaps = make([]MKState, 3)
+			for i, m := range nodes2 {
+				s, err := m.Snapshot()
+				check(t, err)
+				snaps[i] = s
+			}
+			if len(snaps[2].Orders) == 1 && inflight(snaps) == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("Node 0 held Key0 on impossible bundle and starved Node 2: s0=%+v s2=%+v", snaps[0], snaps[2])
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if snaps[0].Sent[2][0] != 1 || snaps[0].Avail[0] != 0 {
+			t.Fatalf("expected Node 0 to grant Key0 to Node 2: %+v", snaps[0])
+		}
+		checkMass(t, snaps, cfgs2)
+		t.Logf("3-node counterexample A2 (Node 0 [1,0,0] holding Key0 on impossible {0,1,2}): Node 0 granted Key0->Node 2, Node 2 completed {0,1}, stranded=0")
+	})
+
+	t.Run("B_multi_peer_rank_priority_order", func(t *testing.T) {
+		// Node 0 holds 1 unit of Key0 and has no orders.
+		// Peer 1 (lower peer ID=1) claims Key0 with Rank=2 (missing 2 units),
+		// while Peer 2 (higher peer ID=2) claims Key0 with Rank=1 (missing 1 unit).
+		// Node 0 must grant Key0 to Peer 2 (better rank) rather than iterating j=0..N-1.
+		cfg := MKConfig{ID: 0, N: 3, Keys: 3, Initial: []int64{1, 0, 0}, Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, Bootstrap: true}
+		n0, err := OpenMulti(cfg)
+		check(t, err)
+		defer n0.Close()
+
+		rej, err := n0.ReceiveBatch([]MultiKeyFrame{
+			{From: 1, To: 0, Epoch: 1, Q: 1, Echo: 1, Deltas: []KeyDelta{{KeyID: 0, Avail: 0, Dem: 1, Rank: 2}}},
+			{From: 2, To: 0, Epoch: 1, Q: 1, Echo: 1, Deltas: []KeyDelta{{KeyID: 0, Avail: 0, Dem: 1, Rank: 1}}},
+		})
+		check(t, err)
+		if rej != 0 {
+			t.Fatalf("unexpected rejected frames: %d", rej)
+		}
+		_, err = n0.Tick()
+		check(t, err)
+		s0, err := n0.Snapshot()
+		check(t, err)
+		if s0.Sent[2][0] != 1 || s0.Sent[1][0] != 0 {
+			t.Fatalf("expected grant to better-rank peer 2 (Rank=1) over peer 1 (Rank=2): sent=%v", s0.Sent)
+		}
+	})
+}
+
+func TestMultiKeyValidationCrashRebootAndSpoofedUDP(t *testing.T) {
+	// 1. SubmitGroups full-batch pre-validation, idempotent retry, CancelGroup, and Initial SHA-256 binding.
+	dir := scratch(t)
+	c0 := MKConfig{ID: 0, N: 2, Keys: 2, Initial: []int64{2, 0}, Dir: dir, Mode: ModeGroupCommit, Barrier: SyncFullFsync, Bootstrap: true}
+	privs, pubs := testWireKeys(t, 2)
+	c0.ClusterID, c0.WireKey, c0.WirePeers = mkTestCluster, privs[0], pubs
+
+	m0, err := OpenMulti(c0)
+	check(t, err)
+	before, err := m0.Snapshot()
+	check(t, err)
+
+	// Invalid 3rd order in batch (zero Qty) must reject the entire batch with 0 WAL writes.
+	if filled, err := m0.SubmitGroups([]GroupOrder{
+		{101, []Leg{{0, 1}}},
+		{102, []Leg{{0, 1}, {1, 1}}},
+		{103, []Leg{{0, 0}}},
+	}); !errors.Is(err, ErrOrder) || filled != 0 {
+		t.Fatalf("expected full-batch rejection, got filled=%d err=%v", filled, err)
+	}
+	// Conflicting duplicate OrderID within the same batch must also reject atomically.
+	if filled, err := m0.SubmitGroups([]GroupOrder{
+		{101, []Leg{{0, 1}}},
+		{101, []Leg{{0, 2}}},
+	}); !errors.Is(err, ErrOrder) || filled != 0 {
+		t.Fatalf("expected duplicate-conflict batch rejection, got filled=%d err=%v", filled, err)
+	}
+	afterReject, err := m0.Snapshot()
+	check(t, err)
+	if afterReject.Syncs != before.Syncs || len(afterReject.Orders) != 0 || afterReject.Backlog != 0 {
+		t.Fatalf("rejected batch polluted state/WAL: before=%+v after=%+v", before, afterReject)
+	}
+
+	// Valid mixed batch: 101 fills immediately, 102 and 103 queue durably as mkRecIntent.
+	filled, err := m0.SubmitGroups([]GroupOrder{
+		{101, []Leg{{0, 1}}},
+		{102, []Leg{{0, 1}, {1, 1}}},
+		{103, []Leg{{1, 1}}},
+	})
+	check(t, err)
+	if filled != 1 {
+		t.Fatalf("expected 1 immediate fill, got %d", filled)
+	}
+	// Idempotent retry of both filled (101) and queued (102, 103) orders must be a no-op.
+	if filled2, err := m0.SubmitGroups([]GroupOrder{
+		{101, []Leg{{0, 1}}},
+		{102, []Leg{{0, 1}, {1, 1}}},
+		{103, []Leg{{1, 1}}},
+	}); err != nil || filled2 != 0 {
+		t.Fatalf("idempotent retry failed: filled=%d err=%v", filled2, err)
+	}
+	// Conflicting legs on an already queued order must return ErrOrder.
+	if _, err := m0.SubmitGroups([]GroupOrder{{102, []Leg{{1, 1}}}}); !errors.Is(err, ErrOrder) {
+		t.Fatalf("expected ErrOrder on conflicting queued order, got %v", err)
+	}
+	// CancelGroup persists mkRecCancel, is idempotent on retry, and blocks re-submission of that ID.
+	check(t, m0.CancelGroup(103))
+	check(t, m0.CancelGroup(103))
+	if _, err := m0.SubmitGroups([]GroupOrder{{103, []Leg{{1, 1}}}}); !errors.Is(err, ErrOrder) {
+		t.Fatalf("expected cancelled order ID to reject re-submission, got %v", err)
+	}
+	check(t, m0.Close())
+
+	// Tampered Initial vector must fail AuditMultiWAL and OpenMulti via mkRecEpoch SHA-256 identity.
+	tamperedCfg := c0
+	tamperedCfg.Bootstrap = false
+	tamperedCfg.Initial = []int64{999, 0}
+	if _, err := AuditMultiWAL(tamperedCfg); err == nil {
+		t.Fatal("AuditMultiWAL accepted tampered Initial vector")
+	}
+	if _, err := OpenMulti(tamperedCfg); err == nil {
+		t.Fatal("OpenMulti accepted tampered Initial vector")
+	}
+
+	// 2. Crash-reboot with BOTH prior remote transfers and a non-empty queued backlog,
+	// plus live spoofed UDP datagram rejection over direct peer-to-peer routes.
+	c1 := MKConfig{ID: 1, N: 2, Keys: 2, Initial: []int64{0, 2}, Dir: scratch(t), Mode: ModeGroupCommit, Barrier: SyncFullFsync, Bootstrap: true, ClusterID: mkTestCluster, WireKey: privs[1], WirePeers: pubs}
+	m1, err := OpenMulti(c1)
+	check(t, err)
+	defer m1.Close()
+	// Hold 1 of Node 1's 2 units of Key1 in a local refundable order 201; the remaining
+	// 1 unit of Key1 will transfer to Node 0 to fill order 102, while order 104 queues!
+	check(t, m1.ConsumeGroup(201, []Leg{{1, 1}}))
+
+	reopenC0 := c0
+	reopenC0.Bootstrap = false
+	m0, err = OpenMulti(reopenC0)
+	check(t, err)
+	// Queue a second cross-node order 104 on Node 0 (needs another Key0+Key1; Refund of 101 will supply Key0, Refund of 201 will supply Key1).
+	check(t, m0.ReleaseGroup(101))
+	_, err = m0.SubmitGroups([]GroupOrder{{104, []Leg{{0, 1}, {1, 1}}}})
+	check(t, err)
+
+	conn0, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(t, err)
+	defer conn0.Close()
+	conn1, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(t, err)
+	defer conn1.Close()
+	routes := []*net.UDPAddr{conn0.LocalAddr().(*net.UDPAddr), conn1.LocalAddr().(*net.UDPAddr)}
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	var wgA sync.WaitGroup
+	wgA.Go(func() { _ = m0.RunUDP(ctxA, conn0, routes, 3*time.Millisecond) })
+	wgA.Go(func() { _ = m1.RunUDP(ctxA, conn1, routes, 3*time.Millisecond) })
+
+	// Wait for order 102 to fill via Node 1's 1 free Key1 unit, while order 104 remains queued in backlog.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		s0, err := m0.Snapshot()
+		check(t, err)
+		if s0.Orders[102] != nil && s0.Backlog == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			s0, _ := m0.Snapshot()
+			s1, _ := m1.Snapshot()
+			t.Fatalf("pre-crash fill 102 timed out: s0=%+v s1=%+v", s0, s1)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancelA()
+	wgA.Wait()
+	check(t, m0.Close())
+
+	// Reopen Node 0 (Epoch 3) with non-empty backlog (order 104) AND volatile recv reset to 0!
+	m0, err = OpenMulti(reopenC0)
+	check(t, err)
+	defer m0.Close()
+	rebootSnap, err := m0.Snapshot()
+	check(t, err)
+	if rebootSnap.Epoch != 3 || rebootSnap.Backlog != 1 || !rebootSnap.Healing[1] || rebootSnap.Recv[1][1] != 0 || rebootSnap.Avail[1] != -1 {
+		t.Fatalf("unexpected post-reboot healing state: %+v", rebootSnap)
+	}
+
+	// Start Node 0's RunUDP first and fire 4 forged UDP datagrams (Epoch=999999, Sent=1000000) at conn0.
+	ctx0, cancel0 := context.WithCancel(context.Background())
+	var wg0 sync.WaitGroup
+	wg0.Go(func() {
+		if err := m0.RunUDP(ctx0, conn0, routes, 3*time.Millisecond); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("m0 RunUDP: %v", err)
+		}
+	})
+	defer func() {
+		cancel0()
+		wg0.Wait()
+	}()
+
+	spoofFrame := MultiKeyFrame{
+		From:  1,
+		To:    0,
+		Epoch: 999_999,
+		Q:     1,
+		Echo:  uint64(rebootSnap.Epoch),
+		Cover: 1,
+		Deltas: []KeyDelta{
+			{KeyID: 1, Sent: 1_000_000, Avail: 1_000_000},
+		},
+	}
+	spoofPayload, err := spoofFrame.MarshalBinary()
+	check(t, err)
+
+	zeroTag := append(slices.Clone(spoofPayload), make([]byte, WireTagSize)...)
+	rogueSeed0 := sha256.Sum256([]byte("mk-rogue-0"))
+	rogueSeed1 := sha256.Sum256([]byte("mk-rogue-1"))
+	rk0, _ := ecdh.X25519().NewPrivateKey(rogueSeed0[:])
+	rk1, _ := ecdh.X25519().NewPrivateKey(rogueSeed1[:])
+	rogueAuth, err := newWireAuth(mkTestCluster, 1, rk1, []*ecdh.PublicKey{rk0.PublicKey(), rk1.PublicKey()})
+	check(t, err)
+	wrongClusterAuth, err := newWireAuth("mk-wrong-cluster", 1, privs[1], pubs)
+	check(t, err)
+	realPeer1Auth, err := newWireAuth(mkTestCluster, 1, privs[1], pubs)
+	check(t, err)
+	tampered := realPeer1Auth.seal(0, spoofPayload)
+	tampered[mkHeaderSize+6] ^= 0x40
+
+	attacker, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	check(t, err)
+	defer attacker.Close()
+	for _, pkt := range [][]byte{zeroTag, rogueAuth.seal(0, spoofPayload), wrongClusterAuth.seal(0, spoofPayload), tampered} {
+		_, err := attacker.WriteToUDP(pkt, routes[0])
+		check(t, err)
+	}
+	for m0.Wire.AuthRejected.Load() < 4 {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected >=4 multi-key auth rejections, got %d", m0.Wire.AuthRejected.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	afterSpoof, err := m0.Snapshot()
+	check(t, err)
+	if afterSpoof.Recv[1][1] != 0 || afterSpoof.Orders[104] != nil || afterSpoof.Backlog != 1 {
+		t.Fatalf("spoofed multi-key UDP frame corrupted state: %+v", afterSpoof)
+	}
+
+	// Now start real Node 1 RunUDP: Node 0 must heal Recv[1][1] -> 1, and when Node 1
+	// refunds order 201, Node 1 transfers the 2nd Key1 unit so persisted backlog order 104 fills!
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	var wg1 sync.WaitGroup
+	wg1.Go(func() {
+		if err := m1.RunUDP(ctx1, conn1, routes, 3*time.Millisecond); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("m1 RunUDP: %v", err)
+		}
+	})
+	defer func() {
+		cancel1()
+		wg1.Wait()
+	}()
+
+	for {
+		s0, err := m0.Snapshot()
+		check(t, err)
+		if !s0.Healing[1] && s0.Recv[1][1] == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			s0, _ := m0.Snapshot()
+			t.Fatalf("Node 0 failed to heal volatile recv after spoof attempt: %+v", s0)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	check(t, m1.ReleaseGroup(201))
+	for {
+		s0, err := m0.Snapshot()
+		check(t, err)
+		s1, err := m1.Snapshot()
+		check(t, err)
+		if s0.Orders[104] != nil && s0.Backlog == 0 && inflight([]MKState{s0, s1}) == 0 {
+			checkMass(t, []MKState{s0, s1}, []MKConfig{c0, c1})
+			t.Logf("multi-key crash-reboot + spoofed UDP: auth_rejected=%d healed_recv=%v filled_persisted_intent=104 epoch=%d",
+				m0.Wire.AuthRejected.Load(), s0.Recv[1], s0.Epoch)
+			break
+		}
+		if time.Now().After(deadline) {
+			s0, _ := m0.Snapshot()
+			s1, _ := m1.Snapshot()
+			t.Fatalf("persisted backlog order 104 did not fill after reboot: s0=%+v s1=%+v", s0, s1)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

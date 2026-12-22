@@ -140,14 +140,64 @@ func TestTornTailAndCRC(t *testing.T) {
 	check(t, n.Close())
 	b, err := os.ReadFile(path)
 	check(t, err)
-	if len(b) != 4*frameSize {
+	// Three committed batches of (record, trailer) before the reopen, one after.
+	if len(b) != 8*frameSize {
 		t.Fatal("tail not truncated")
 	}
-	b[frameSize+9] ^= 1
+	// A CRC error in the consume record, followed by its valid trailer, lies
+	// inside an acknowledged batch: corruption, never a silent truncation.
+	b[2*frameSize+9] ^= 1
 	check(t, os.WriteFile(path, b, 0600))
 	if bad, err := Open(c); err == nil {
 		bad.Close()
 		t.Fatal("corruption accepted")
+	}
+	if _, err := AuditWAL(c.Dir, 0, 2, 10); !errors.Is(err, errCorrupt) {
+		t.Fatal("audit accepted committed CRC error", err)
+	}
+}
+
+// A tail made of whole frames is still uncommitted without its trailer: a
+// fully written but unacknowledged record, or sectors zeroed by the drive.
+func TestWALAlignedUncommittedTail(t *testing.T) {
+	tails := map[string][]byte{
+		"record+zero": append(record{Kind: RecordConsume, A: 99, B: 5, C: 7}.appendTo(nil), make([]byte, frameSize)...),
+		"zero x2":     make([]byte, 2*frameSize),
+	}
+	for name, tail := range tails {
+		t.Run(name, func(t *testing.T) {
+			c := Config{ID: 0, N: 2, Initial: 10, Dir: scratch(t), Mode: ModeGroupCommit}
+			n := start(t, c)
+			check(t, n.Consume(1, 2))
+			check(t, n.Close())
+			path := filepath.Join(c.Dir, "ledger.wal")
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			check(t, err)
+			_, err = f.Write(tail)
+			check(t, err)
+			check(t, f.Close())
+			info, err := os.Stat(path)
+			check(t, err)
+			if info.Size()%frameSize != 0 {
+				t.Fatal("tail not frame aligned")
+			}
+			l, err := AuditWAL(c.Dir, 0, 2, 10)
+			check(t, err)
+			if l.Orders[99] != 0 || l.Consumed != 2 {
+				t.Fatal("uncommitted frame applied", l.Consumed)
+			}
+			n = reopen(t, c)
+			info, err = os.Stat(path)
+			check(t, err)
+			// 4 committed frames, then the reopen's own epoch batch.
+			if info.Size() != 6*frameSize {
+				t.Fatal("aligned tail not truncated", info.Size())
+			}
+			if s := state(t, n); s.Consumed != 2 || s.Available != 8 {
+				t.Fatal(s)
+			}
+			check(t, n.Consume(99, 1))
+		})
 	}
 }
 func TestWireAndCausalCuts(t *testing.T) {
@@ -159,7 +209,7 @@ func TestWireAndCausalCuts(t *testing.T) {
 			t.Fatal(f)
 		}
 	}
-	if strings.Join(names, ",") != "Tag,From,To,Epoch,Q,S,R,A,C,P,AQ,HintID,HintEpoch,HintQ,HintA,HintDemand" {
+	if strings.Join(names, ",") != "Tag,From,To,Epoch,Q,S,R,A,C,P,AQ,H,HintID,HintEpoch,HintQ,HintA,HintDemand" {
 		t.Fatal(names)
 	}
 	p := Packet{Tag: ST, From: 1, To: 0, Epoch: 1, Q: 1, A: -3}
@@ -270,9 +320,8 @@ func TestWALGroupCommitFullFsync(t *testing.T) {
 	t.Logf("%s %s/%s | %d goroutines, %d sales per mode, real APFS file in %s", runtime.Version(), runtime.GOOS, runtime.GOARCH, workers, total, filepath.Base(scratch(t)))
 
 	// Raw flush latency of each primitive: append one 76-byte frame, then flush.
-	f, err := os.CreateTemp(scratch(t), "barrier-")
-	check(t, err)
-	defer f.Close()
+	// Each primitive gets a fresh file, so none inherits another's dirty state.
+	dir := scratch(t)
 	frame := make([]byte, frameSize)
 	type primitive struct {
 		name  string
@@ -280,6 +329,8 @@ func TestWALGroupCommitFullFsync(t *testing.T) {
 	}
 	t.Log("primitive              p50 ms   p99 ms  mean ms   (200 x append 76 B + flush)")
 	for _, p := range []primitive{{"fsync(2)", plainFsync}, {"os.File.Sync", (*os.File).Sync}, {fullFsyncName, fullFsync}} {
+		f, err := os.CreateTemp(dir, "barrier-")
+		check(t, err)
 		lat := make([]time.Duration, 200)
 		var sum time.Duration
 		for i := range lat {
@@ -290,6 +341,7 @@ func TestWALGroupCommitFullFsync(t *testing.T) {
 			lat[i] = time.Since(before)
 			sum += lat[i]
 		}
+		check(t, f.Close())
 		slices.Sort(lat)
 		t.Logf("%-20s %8.3f %8.3f %8.3f", p.name, float64(lat[99])/1e6, float64(lat[197])/1e6, float64(sum)/200/1e6)
 	}
@@ -298,22 +350,34 @@ func TestWALGroupCommitFullFsync(t *testing.T) {
 		name    string
 		mode    SyncMode
 		barrier BarrierMode
+		workers int
 	}{
-		{"PerOp fsync(2)", ModePerOpSync, SyncFsync},
-		{"PerOp F_FULLFSYNC", ModePerOpSync, SyncFullFsync},
-		{"Group F_FULLFSYNC", ModeGroupCommit, SyncFullFsync},
+		{"PerOp fsync(2)", ModePerOpSync, SyncFsync, workers},
+		{"Group fsync(2)", ModeGroupCommit, SyncFsync, workers},
+		{"PerOp F_FULLFSYNC", ModePerOpSync, SyncFullFsync, workers},
+		{"Group F_FULLFSYNC", ModeGroupCommit, SyncFullFsync, workers},
+		{"Group F_FULLFSYNC", ModeGroupCommit, SyncFullFsync, 256},
 	}
-	t.Log("mode                    ops/s   flushes  ops/flush    p50 ms    p99 ms   recovered  oversell")
+	t.Log("mode                 workers     ops/s   flushes  ops/flush    p50 ms    p99 ms   recovered  oversell")
 	runs := make([]walRun, len(modes))
 	for i, m := range modes {
-		r := runWALMode(t, Config{ID: 0, N: 1, Initial: total, Dir: scratch(t), Mode: m.mode, Barrier: m.barrier}, workers, total)
+		r := runWALMode(t, Config{ID: 0, N: 1, Initial: total, Dir: scratch(t), Mode: m.mode, Barrier: m.barrier}, m.workers, total)
 		runs[i] = r
-		t.Logf("%-20s %9.1f %9d %10.2f %9.3f %9.3f %6d/%d        0", m.name, r.opsPerSec, r.syncs, float64(total)/float64(r.syncs), r.p50, r.p99, r.recovered, total)
+		t.Logf("%-20s %7d %9.1f %9d %10.2f %9.3f %9.3f %6d/%d        0", m.name, m.workers, r.opsPerSec, r.syncs, float64(total)/float64(r.syncs), r.p50, r.p99, r.recovered, total)
 	}
-	full, group := runs[1], runs[2]
+	plain, plainGroup, full, group, wide := runs[0], runs[1], runs[2], runs[3], runs[4]
 	t.Logf("Group F_FULLFSYNC vs PerOp F_FULLFSYNC: %.1fx ops/s, physical flushes %d -> %d (%.1fx fewer), p99 %.3f -> %.3f ms", group.opsPerSec/full.opsPerSec, full.syncs, group.syncs, float64(full.syncs)/float64(group.syncs), full.p99, group.p99)
-	t.Logf("PerOp fsync(2) vs PerOp F_FULLFSYNC: %.1fx ops/s (fsync(2) does not flush the drive cache on macOS)", runs[0].opsPerSec/full.opsPerSec)
-	if group.opsPerSec <= full.opsPerSec || group.syncs >= full.syncs {
-		t.Fatal("group commit did not reduce physical flushes")
+	t.Logf("Group fsync(2) vs PerOp fsync(2): %.1fx ops/s, flushes %d -> %d", plainGroup.opsPerSec/plain.opsPerSec, plain.syncs, plainGroup.syncs)
+	t.Logf("Group F_FULLFSYNC workers %d -> 256: %.1f -> %.1f ops/s, ops/flush %.2f -> %.2f", workers, group.opsPerSec, wide.opsPerSec, float64(total)/float64(group.syncs), float64(total)/float64(wide.syncs))
+	if runtime.GOOS == "darwin" {
+		t.Logf("darwin: PerOp fsync(2) vs PerOp F_FULLFSYNC %.1fx ops/s; fsync(2) only hands data to the drive, F_FULLFSYNC also flushes its volatile cache", plain.opsPerSec/full.opsPerSec)
+	}
+	for _, pair := range [][2]walRun{{full, group}, {plain, plainGroup}} {
+		if pair[1].syncs >= pair[0].syncs {
+			t.Fatal("group commit did not reduce physical flushes")
+		}
+	}
+	if group.opsPerSec <= full.opsPerSec {
+		t.Fatal("group commit did not raise throughput under F_FULLFSYNC")
 	}
 }

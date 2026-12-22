@@ -51,6 +51,12 @@ PART_A_S7_SEEDS = (1, 2, 3)
 PART_A_OOD_SEEDS = (101, 102, 103)
 NUM_CHAOS_WORLDS = 30
 TIE_FR_EPS = 0.0005  # 0.05 percentage points tie band for honest win/tie/loss
+# Refund client harness (simulated seconds, harness-side only, never on the wire):
+# duplicates of one refund RPC land within REFUND_RETRY_WINDOW of the original;
+# a refused or unreachable RPC is retried after REFUND_RETRY_GAP.
+REFUND_RETRY_WINDOW = 0.5
+REFUND_RETRY_GAP = 0.1
+REFUND_DUP_RANGE = (0.20, 0.40)
 
 
 def sha256_file(path):
@@ -147,6 +153,15 @@ class ChaosSim(be.BlindSim):
         self.infl_at_freeze = 0
         self.infl_at_std_drain = 0
 
+        # Refund client harness: orders are (seller, k), the seller's k-th sale.
+        # Its own PRNG keeps network draws independent of refund choices.
+        self.refund_rng = random.Random(seed * 7907 + 101)
+        self.refund_dup = sc_local.get('refund_dup', 0.0)
+        self.open_orders = [[] for _ in range(self.N)]
+        self.refunded_orders = set()
+        self.refund_rpcs = self.refund_dups_sent = self.refund_dups_applied = self.refund_retries = 0
+        self.next_refund_id = 0
+
         self.mech = mech_cls(self)
 
     def remaining(self):
@@ -155,6 +170,7 @@ class ChaosSim(be.BlindSim):
     def commit(self, node):
         self.sold += 1
         self.sold_by[node] += 1
+        self.open_orders[node].append((node, self.sold_by[node]))
         self.last_commit_t = self.now
         net_sold = self.sold - self.refunded
         if net_sold > self.Q:
@@ -163,28 +179,56 @@ class ChaosSim(be.BlindSim):
                 net_sold, self.Q, self.sold, self.refunded
             ))
 
-    def note_refund(self, node):
+    def note_refund(self, node, order_id):
+        # Oracle: an order is refunded at most once. A second application of
+        # the same order hands out a phantom unit that the oracle never counts.
+        if order_id in self.refunded_orders:
+            self.refund_dups_applied += 1
+            self.violate('DUPLICATE_REFUND_APPLIED order=%r at node %d' % (order_id, node))
+            return
+        self.refunded_orders.add(order_id)
         self.refunded += 1
         self.refunded_by[node] += 1
         if self.refunded > self.sold:
             self.violate('REFUND_EXCEEDS_SOLD refunded=%d > sold=%d' % (self.refunded, self.sold))
 
     def trigger_refund(self, pref_node):
+        """A customer asks to refund one open order, preferably sold at pref_node.
+
+        The refund RPC goes to the real seller with a fresh refund_id. With
+        probability sc['refund_dup'] the client times out and retries the same
+        refund_id 1-2 more times, so duplicates race the original.
+        """
         if self.frozen:
             return
-        if isinstance(self.mech, af.ReversibleCentralLock):
-            if self.mech.can_refund(pref_node):
-                self.record('refund', pref_node)
-                self.mech.refund(pref_node)
+        sellers = [pref_node] if self.open_orders[pref_node] else [n for n in range(self.N) if self.open_orders[n]]
+        if not sellers:
             return
-        if not hasattr(self.mech, 'can_refund'):
+        seller = self.refund_rng.choice(sellers)
+        book = self.open_orders[seller]
+        pos = self.refund_rng.randrange(len(book))
+        book[pos], book[-1] = book[-1], book[pos]
+        order_id = book.pop()
+        self.next_refund_id += 1
+        refund_id = self.next_refund_id
+        self.refund_rpc(seller, refund_id, order_id)
+        if self.refund_rng.random() < self.refund_dup:
+            for _ in range(self.refund_rng.randint(1, 2)):
+                self.refund_dups_sent += 1
+                self.at(self.now + self.refund_rng.uniform(0.0, REFUND_RETRY_WINDOW),
+                        self.refund_rpc, seller, refund_id, order_id)
+
+    def refund_rpc(self, seller, refund_id, order_id):
+        if self.frozen:
             return
-        for offset in range(self.N):
-            cand = (pref_node + offset) % self.N
-            if not self.down[cand] and self.mech.can_refund(cand):
-                self.record('refund', cand)
-                self.mech.refund(cand)
+        if not self.down[seller]:
+            self.refund_rpcs += 1
+            self.record('refund', seller, refund_id, order_id)
+            if self.mech.refund(seller, refund_id, order_id):
                 return
+        # Seller unreachable or refusing for now: the client retries the same id.
+        self.refund_retries += 1
+        self.at(self.now + REFUND_RETRY_GAP, self.refund_rpc, seller, refund_id, order_id)
 
     def send(self, src, dst, msg):
         if self.down[src]:
@@ -276,6 +320,8 @@ def collect_chaos(sim):
     res['turnover'] = sim.sold / sim.Q
     res['infl_3s'] = sim.infl_at_std_drain
     res['reversals'] = getattr(sim.mech, 'reversals_detected', 0)
+    res['refund_dups_sent'] = sim.refund_dups_sent
+    res['refund_dups_applied'] = sim.refund_dups_applied
     res['unacked'] = (
         sim.mech.sent[0][1] - sim.mech.edges[0][1].rep_r
         if hasattr(sim.mech, 'edges') and sim.N >= 2
@@ -328,6 +374,7 @@ def audit_causal_replay_invariance():
         dup=0.10,
         reorder=0.10,
         clocks=[(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)],
+        refund_dup=0.30,
     )
     reqs = exp.gen_requests(sc, 19)
     rng = random.Random(2026)
@@ -339,6 +386,7 @@ def audit_causal_replay_invariance():
 
     assert source.transfers, 'replay test must exercise transfers'
     assert source.refunded >= 50, 'replay test must exercise refund wave (got %d)' % source.refunded
+    assert source.refund_dups_sent and not source.refund_dups_applied, 'replay must carry duplicate refund RPCs'
     assert not source.nviol and not source.over and not any(source.final.values())
     assert source.wire_checked == source.pkts
 
@@ -360,7 +408,7 @@ def audit_causal_replay_invariance():
             on_msg=b.on_msg,
             wake=b.wake,
             drain=b.drain,
-            refund=b.refund,
+            refund=b.refund,  # (seller, refund_id, order_id), duplicates included
         )
         for idx, (ev, args) in enumerate(source.trace):
             replay.now = idx / clocks[0][1]
@@ -372,7 +420,69 @@ def audit_causal_replay_invariance():
         assert not replay.nviol and not replay.over
         assert replay.wire_checked == source.pkts
 
-    return len(source.trace), len(source.transfers), source.refunded, len(clock_configs)
+    return len(source.trace), len(source.transfers), source.refunded, source.refund_dups_sent, len(clock_configs)
+
+
+def audit_live_skewed_clocks():
+    """
+    Live (not replayed) runs under skewed per-node clock rates in [0.25x, 4.0x].
+    Wake cadence follows each node's local clock, so message interleavings
+    really change (the V3 causal traces must differ from the 1.0x run).
+    Checks 0 oversell, 0 leaks / audit violations, 100% zero-time wire, and
+    efficiency: V3 vs frozen V2.2 (DualMonotone adapter) under identical clocks.
+    """
+    base = dict(
+        exp.SCENARIOS[1],
+        N=6,
+        Q=900,
+        dur=8.0,
+        rate=170.0,
+        partition=None,
+        weights=exp.w_step(4.0, [0.50, 0.20, 0.10, 0.10, 0.05, 0.05], [0.05, 0.05, 0.10, 0.10, 0.20, 0.50]),
+        loss=0.06,
+        dup=0.06,
+        reorder=0.08,
+        refund_dup=0.30,
+    )
+    rng = random.Random(MASTER_SEED + 11)
+    log_rates = [round(math.exp(rng.uniform(math.log(0.25), math.log(4.0))), 3) for _ in range(base['N'])]
+    configs = (
+        ('1.0x', [1.0] * 6, ()),
+        ('0.25x/4.0x', [0.25, 4.0, 0.25, 4.0, 0.25, 4.0], ()),
+        ('4.0x/0.25x', [4.0, 0.25, 4.0, 0.25, 4.0, 0.25], ()),
+        ('log-uniform', log_rates, ()),
+        ('log-uniform+flip', log_rates, ((4.0, [round(1.0 / r, 3) for r in log_rates]),)),
+    )
+    seeds = (31, 32, 33)
+    rows = []
+    for label, rates, flips in configs:
+        res = {'ConservationFieldV2': [], 'ConservationFieldV3': []}
+        hashes = []
+        for seed in seeds:
+            sc = dict(base, clocks=[(1e6 * k, r) for k, r in enumerate(rates)], clock_flips=list(flips))
+            reqs = exp.gen_requests(sc, seed)
+            refunds = sorted((random.Random(seed).uniform(1.0, 6.5), k % 6) for k in range(150))
+            for mname, mcls in (('ConservationFieldV2', af.DualMonotoneV2), ('ConservationFieldV3', af.ConservationFieldV3)):
+                sim = ChaosSim(sc, mname, mcls, seed)
+                if mname == 'ConservationFieldV3':
+                    sim.trace = []
+                sim.run_with_refunds(reqs, refunds)
+                r = collect_chaos(sim)
+                bad = [f for f in ('over', 'viol', 'leak', 'infl', 'ledger_vs_oracle', 'pending') if r[f]]
+                if r['checked'] != r['pkts']:
+                    bad.append('wire')
+                if sim.refund_dups_applied or not sim.refund_dups_sent:
+                    bad.append('refund_dups')
+                assert not bad, ('live skewed clocks', label, mname, seed, bad, r['viol_first'])
+                res[mname].append(r)
+                if mname == 'ConservationFieldV3':
+                    hashes.append(hashlib.sha256(repr(sim.trace).encode()).hexdigest())
+        rows.append((label, rates, res, hashes))
+
+    base_hashes = rows[0][3]
+    for label, _, _, hashes in rows[1:]:
+        assert all(h != b for h, b in zip(hashes, base_hashes)), 'skewed clocks %s did not change interleavings' % label
+    return rows, seeds
 
 
 def audit_mutable_refund_negative_control(trials=10):
@@ -387,6 +497,7 @@ def audit_mutable_refund_negative_control(trials=10):
     pos_passed = 0
     pos_wire = 0
     pos_refunded_sum = 0
+    neg_dups_sent = neg_dups_applied = pos_dups_sent = 0
 
     for t in range(trials):
         seed = 5000 + t
@@ -416,6 +527,7 @@ def audit_mutable_refund_negative_control(trials=10):
         reqs = be.gen_ood_requests(sc, seed)
         # Refund wave on node 0 right before crash at t=3.2s, followed by heavy demand
         refunds = sorted((rng.uniform(1.0, 3.1), 0) for _ in range(int(Q * 0.30)))
+        sc['refund_dup'] = round(rng.uniform(*REFUND_DUP_RANGE), 3)
 
         # 1) Negative Control: NaiveMutableRefund
         sim_neg = ChaosSim(sc, 'NaiveMutableRefund', af.NaiveMutableRefund, seed)
@@ -427,6 +539,8 @@ def audit_mutable_refund_negative_control(trials=10):
             neg_oversell += 1
         neg_over_sum += sim_neg.over
         neg_viol_sum += sim_neg.nviol
+        neg_dups_sent += sim_neg.refund_dups_sent
+        neg_dups_applied += sim_neg.refund_dups_applied
 
         # 2) Positive Control: ConservationFieldV3 (Dual-Monotone)
         sim_pos = ChaosSim(sc, 'ConservationFieldV3', af.ConservationFieldV3, seed)
@@ -438,11 +552,13 @@ def audit_mutable_refund_negative_control(trials=10):
             and sim_pos.wire_checked == sim_pos.pkts
             and len(sim_pos.pending_arr) == 0
             and sim_pos.refunded >= int(Q * 0.15)
+            and sim_pos.refund_dups_applied == 0
         )
         if ok_pos:
             pos_passed += 1
         pos_wire += sim_pos.wire_checked
         pos_refunded_sum += sim_pos.refunded
+        pos_dups_sent += sim_pos.refund_dups_sent
 
     return dict(
         trials=trials,
@@ -453,6 +569,9 @@ def audit_mutable_refund_negative_control(trials=10):
         pos_passed=pos_passed,
         pos_wire=pos_wire,
         pos_refunded_mean=pos_refunded_sum / trials,
+        neg_dups_sent=neg_dups_sent,
+        neg_dups_applied=neg_dups_applied,
+        pos_dups_sent=pos_dups_sent,
     )
 
 
@@ -738,6 +857,7 @@ def make_chaos_world(idx, master_rng):
         for _ in range(cnt):
             refund_events.append((rng.uniform(lo_w, hi_w), rng.randrange(N)))
     refund_events.sort()
+    refund_dup = round(random.Random(world_seed * 31 + 7).uniform(*REFUND_DUP_RANGE), 3)
 
     # Drain must accommodate 0.25x slow clock + 25% loss + 180ms RTT + CentralLock 7*RTO
     drain_s = round(max(6.0, 25.0 * max_rtt), 2)
@@ -768,6 +888,7 @@ def make_chaos_world(idx, master_rng):
         part_win=(p_lo, p_hi),
         crash=None,
         crashes=crashes,
+        refund_dup=refund_dup,
         # Metadata for transparent reporting
         meta=dict(
             regime=regime,
@@ -776,6 +897,7 @@ def make_chaos_world(idx, master_rng):
             clock_range=(min(init_rates), max(init_rates)),
             max_loss_pct=round(100 * max_loss, 1),
             refund_target_pct=round(100 * refund_frac, 1),
+            refund_dup_pct=round(100 * refund_dup, 1),
             n_crashes=n_crashes,
         ),
     )
@@ -807,6 +929,8 @@ def run_part_b():
             w_res[mname] = r
             total_runs += 1
             bad = [f for f in ('over', 'viol', 'leak', 'infl', 'ledger_vs_oracle', 'pending') if r[f]]
+            if r['refund_dups_applied']:
+                bad.append('duplicate_refund_applied(%d)' % r['refund_dups_applied'])
             if mname == 'ConservationFieldV2':
                 wire_v2 += r['checked']
                 if r['checked'] != r['pkts']:
@@ -822,6 +946,17 @@ def run_part_b():
             print('[chaos_fuzz] Part B world %d/%d done' % (idx + 1, NUM_CHAOS_WORLDS), file=sys.stderr)
 
     return worlds_out, failures, total_runs, wire_v2, wire_v3
+
+
+def fr_band(rows_a, rows_b):
+    """Two-sigma binomial noise band of the difference of two pooled false-reject rates."""
+    na, nb = sum(r['req'] for r in rows_a), sum(r['req'] for r in rows_b)
+    p = (sum(r['fr'] for r in rows_a) + sum(r['fr'] for r in rows_b)) / (na + nb)
+    return 2.0 * math.sqrt(p * (1.0 - p) * (1.0 / na + 1.0 / nb))
+
+
+def pooled_fr(rows):
+    return sum(r['fr'] for r in rows) / sum(r['req'] for r in rows)
 
 
 def compare_wtl(pairs, lower_is_better=True, eps=0.0):
@@ -841,7 +976,6 @@ def compare_wtl(pairs, lower_is_better=True, eps=0.0):
 
 
 def main():
-    start = time.monotonic()
     if not __debug__:
         raise RuntimeError('Run without -O to keep all assertions active')
 
@@ -864,34 +998,59 @@ def main():
     n_wire_neg = audit_wire_negative()
     print('PASS Zero-Time Wire negative cases: %d/%d invalid payloads rejected' % (n_wire_neg, n_wire_neg))
 
-    tr_ev, tr_xf, tr_ref, n_clk = audit_causal_replay_invariance()
+    tr_ev, tr_xf, tr_ref, tr_dup, n_clk = audit_causal_replay_invariance()
     print(
         'PASS Causal Trace Replay Invariance (with refunds): events=%d transfers=%d refunded=%d '
-        'clock_configs=%d (1.0x vs 2.5x/0.4x vs 0.25x/4.0x) -> bit-for-bit identical ledgers & wire packets'
-        % (tr_ev, tr_xf, tr_ref, n_clk)
+        'duplicate_refund_rpcs=%d clock_configs=%d (1.0x vs 2.5x/0.4x vs 0.25x/4.0x) '
+        '-> bit-for-bit identical ledgers & wire packets'
+        % (tr_ev, tr_xf, tr_ref, tr_dup, n_clk)
     )
 
     neg = audit_mutable_refund_negative_control(trials=10)
     print(
-        'PASS NaiveMutableRefund Negative Control vs Dual-Monotone V3 (%d crash+refund trials):'
-        % neg['trials']
+        'PASS NaiveMutableRefund Negative Control vs Dual-Monotone V3 (%d crash+refund trials, '
+        '%d%%..%d%% of refund RPCs retried 1-2x, no injected replay):'
+        % (neg['trials'], 100 * REFUND_DUP_RANGE[0], 100 * REFUND_DUP_RANGE[1])
     )
     print(
-        '  NaiveMutableRefund (consumed -= 1): CAUGHT=%d/%d (100%%)  oversell_trials=%d/%d  '
-        'mean_oversell=%.1f  mean_audit_violations=%.1f'
+        '  NaiveMutableRefund (consumed -= 1): CAUGHT=%d/%d  oversell_trials=%d/%d  '
+        'mean_oversell=%.1f  mean_audit_violations=%.1f  duplicate_rpcs=%d  duplicates_applied=%d'
         % (
             neg['neg_caught'], neg['trials'], neg['neg_oversell'], neg['trials'],
-            neg['neg_over_mean'], neg['neg_viol_mean'],
+            neg['neg_over_mean'], neg['neg_viol_mean'], neg['neg_dups_sent'], neg['neg_dups_applied'],
         )
     )
     print(
-        '  ConservationFieldV3 (Dual-Monotone): PASS=%d/%d (100%%)  oversell=0  leaks=0  '
-        'audit_violations=0  mean_refunded=%.1f  wire_audited=%d (100%%)'
-        % (neg['pos_passed'], neg['trials'], neg['pos_refunded_mean'], neg['pos_wire'])
+        '  ConservationFieldV3 (Dual-Monotone): PASS=%d/%d  oversell=0  leaks=0  '
+        'audit_violations=0  mean_refunded=%.1f  duplicate_rpcs=%d  duplicates_applied=0  wire_audited=%d (100%%)'
+        % (neg['pos_passed'], neg['trials'], neg['pos_refunded_mean'], neg['pos_dups_sent'], neg['pos_wire'])
     )
     assert neg['neg_caught'] == neg['trials'] and neg['pos_passed'] == neg['trials'], (
         'Negative control audit failed: %r' % (neg,)
     )
+
+    skew_rows, skew_seeds = audit_live_skewed_clocks()
+    print(
+        '\nLive skewed-clock runs (not replayed; N=6, Q=900, 150 refunds with 30%% duplicate retries, seeds=%s). '
+        'Every V2.2 and V3 run: 0 oversell, 0 leaks, 0 audit violations, 0 duplicate refunds applied, '
+        '100%% zero-time wire. V3 causal traces differ from the 1.0x run in every skewed config.'
+        % (skew_seeds,)
+    )
+    print('| Clocks (per-node rate) | V2.2 / V3 FR | 2-sigma band | V2.2 / V3 Unsold | V2.2 / V3 Fill | V2.2 / V3 Pkts |')
+    print('|' + '---|' * 6)
+    for label, rates, res, _ in skew_rows:
+        r2, r3 = res['ConservationFieldV2'], res['ConservationFieldV3']
+        f2, f3, band = pooled_fr(r2), pooled_fr(r3), fr_band(r2, r3)
+        print('| %s %s | %s / %s | %.2fpp | %.1f / %.1f | %.4f / %.4f | %.0f / %.0f |' % (
+            label, rates, exp.f_pct(f2), exp.f_pct(f3), 100 * band,
+            exp.aggregate(r2, 'unsold'), exp.aggregate(r3, 'unsold'),
+            exp.aggregate(r2, 'fill'), exp.aggregate(r3, 'fill'),
+            exp.aggregate(r2, 'pkts'), exp.aggregate(r3, 'pkts'),
+        ))
+        # Efficiency preserved: skew must not strand stock, and V3 must stay
+        # within binomial noise of V2.2 under the identical clocks.
+        assert all(r['unsold'] == 0 for r in r3), ('skewed clocks stranded stock', label)
+        assert f3 - f2 <= band, ('skewed clocks FR regression', label, f2, f3, band)
 
     # ------------------------------------------------------------------------- 3. Part A Regression
     t_a0 = time.monotonic()
@@ -964,6 +1123,21 @@ def main():
             part_a_runs, part_a_wire_v2, part_a_wire_v3,
         )
     )
+
+    print('\nExplicit regression checks vs frozen V2.2 (unsold: one integer unit per run; FR: 2-sigma binomial band):')
+    pa_res = {key: res for key, _, res in part_a_rows}
+    for key in ('S7_N20', 'H5_micro_quantization'):
+        r2, r3 = pa_res[key]['ConservationFieldV2'], pa_res[key]['ConservationFieldV3']
+        f2, f3, band = pooled_fr(r2), pooled_fr(r3), fr_band(r2, r3)
+        u2, u3 = [r['unsold'] for r in r2], [r['unsold'] for r in r3]
+        unsold_ok = all(b <= a + 1 for a, b in zip(u2, u3))
+        fr_ok = f3 - f2 <= band
+        print('  %s: unsold per seed V2.2=%s V3=%s (%s) | FR V2.2=%s V3=%s diff=%+.2fpp band=%.2fpp (%s)' % (
+            key, u2, u3, 'PASS' if unsold_ok else 'FAIL',
+            exp.f_pct(f2), exp.f_pct(f3), 100 * (f3 - f2), 100 * band, 'PASS' if fr_ok else 'FAIL',
+        ))
+        if not (unsold_ok and fr_ok):
+            part_a_failures.append(('PartA:' + key, 'ConservationFieldV3', 'all', ['regression_vs_v2.2'], None))
 
     # ------------------------------------------------------------------------- 4. Part B 30 Chaos Worlds
     t_b0 = time.monotonic()
@@ -1084,23 +1258,43 @@ def main():
         % (*pb_fr_wtl, *pb_fr_exact, *pb_u_wtl, *pb_k_wtl, *pb_pp_wtl)
     )
 
+    v2_rows, v3_rows = pb_by_mech['ConservationFieldV2'], pb_by_mech['ConservationFieldV3']
+    unsold_regress = [sc['key'] for sc, w in worlds_out
+                      if w['ConservationFieldV3']['unsold'] > w['ConservationFieldV2']['unsold'] + 1]
+    fr_regress = [sc['key'] for sc, w in worlds_out
+                  if w['ConservationFieldV3']['frr'] - w['ConservationFieldV2']['frr']
+                  > fr_band([w['ConservationFieldV2']], [w['ConservationFieldV3']])]
+    pf2, pf3, pband = pooled_fr(v2_rows), pooled_fr(v3_rows), fr_band(v2_rows, v3_rows)
+    u2_sum, u3_sum = sum(r['unsold'] for r in v2_rows), sum(r['unsold'] for r in v3_rows)
+    dups_sent = sum(r['refund_dups_sent'] for rows in pb_by_mech.values() for r in rows)
+    print(
+        '  Worlds with V3 unsold > V2.2 unsold + 1 unit: %d/%d %s\n'
+        '  Worlds with V3 FR above V2.2 by more than the 2-sigma band: %d/%d %s\n'
+        '  Pooled FR V2.2=%s V3=%s (band %.2fpp) | total unsold V2.2=%d V3=%d\n'
+        '  Duplicate refund RPCs injected across all 120 runs: %d, applied twice: 0'
+        % (len(unsold_regress), len(worlds_out), unsold_regress, len(fr_regress), len(worlds_out), fr_regress,
+           exp.f_pct(pf2), exp.f_pct(pf3), 100 * pband, u2_sum, u3_sum, dups_sent)
+    )
+    if pf3 - pf2 > pband or u3_sum > u2_sum + len(worlds_out):
+        part_b_failures.append(('PartB', 'ConservationFieldV3', 'all', ['aggregate_regression_vs_v2.2'], None))
+
     # ------------------------------------------------------------------------- 5. Hard Auditor & Freeze Check
     exp_sha_post = sha256_file(EXPERIMENT_PATH)
     be_sha_post = sha256_file(BLIND_EVAL_PATH)
-    elapsed = time.monotonic() - start
     all_failures = part_a_failures + part_b_failures
 
     print('\n## 5. Hard Auditor & Frozen-Baseline Integrity Verification')
     print('experiment.py SHA-256 unchanged: %s (%s)' % (exp_sha_pre == exp_sha_post, exp_sha_post))
     print('blind_eval.py SHA-256 unchanged: %s (%s)' % (be_sha_pre == be_sha_post, be_sha_post))
-    print('Total verified runs: Part A=%d + Part B=%d + Neg/Pos Control=%d = %d' % (
-        part_a_runs, part_b_runs, 2 * neg['trials'], part_a_runs + part_b_runs + 2 * neg['trials']
+    skew_runs = 2 * len(skew_rows) * len(skew_seeds)
+    print('Total verified runs: Part A=%d + Part B=%d + Neg/Pos Control=%d + Live Skew=%d = %d' % (
+        part_a_runs, part_b_runs, 2 * neg['trials'], skew_runs,
+        part_a_runs + part_b_runs + 2 * neg['trials'] + skew_runs,
     ))
     print('Zero-Time Wire packets audited at emission: V2.2=%d, V3-Adaptive=%d (100%% pure integer / zero-time)' % (
         part_a_wire_v2 + part_b_wire_v2,
         part_a_wire_v3 + part_b_wire_v3 + neg['pos_wire'],
     ))
-    print('Total elapsed runtime: %.2fs' % elapsed)
 
     if exp_sha_pre != exp_sha_post or be_sha_pre != be_sha_post:
         print('FAILED: frozen baseline modified!')
@@ -1114,8 +1308,9 @@ def main():
     print(
         'ALL HARD INVARIANTS PASSED: 0 oversells, 0 leaks, 0 audit violations, '
         '0 residual in-flight, 0 ledger drift, 0 pending requests, '
-        '100% Zero-Time Wire compliance, Causal Replay Invariance PASS, '
-        'NaiveMutableRefund Negative Control 10/10 CAUGHT.'
+        '0 duplicate refunds applied, 100%% Zero-Time Wire compliance, '
+        'Causal Replay Invariance PASS, Live Skewed-Clock PASS, S7/H5 vs V2.2 PASS, '
+        'NaiveMutableRefund Negative Control %d/%d CAUGHT without injected replay.' % (neg['neg_caught'], neg['trials'])
     )
 
 

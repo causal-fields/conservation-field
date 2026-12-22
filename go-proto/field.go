@@ -14,6 +14,13 @@ const (
 	horizon         = 96
 	friction        = 0.25
 	frictionHorizon = 8
+	// Until an edge has ranged once, a probe must outlive the unknown round
+	// trip. Doubling from 16 steps reaches any WAN RTT in a few probes, while
+	// a fixed expiry shorter than the RTT would reissue forever.
+	unrangedBackoff = 16
+	maxBackoff      = 2048
+	// n*(n+1)+2*Epoch stays below MaxInt64 for n below this bound.
+	maxProbeSerial = 3_000_000_000
 )
 
 var smooth = 1 - math.Exp(-1.0/memory)
@@ -30,7 +37,8 @@ type edge struct {
 	k, served                                                        key
 	a, r, dq, pulse, seen, lastProbe, probe, serial, echo, peerProbe int64
 	openCI, openStep, unacked, lastEcho, anchorI, anchorJ            int64
-	hold, afterCredit, ranged, anchored                              bool
+	backoff                                                          int64
+	hold, afterCredit, ranged, anchored, healing, peerHealing        bool
 	w, variance, rttCI, u, v, cycle                                  float64
 }
 
@@ -42,6 +50,9 @@ func (b *edge) nu() float64 {
 	return b.v * b.w / b.cycle
 }
 func (e *engine) expired(b *edge) bool {
+	if !b.ranged {
+		return e.step-b.openStep > b.backoff
+	}
 	return float64(e.step-b.openStep) > max(b.limit(), 2*gap, float64(2*e.N))
 }
 func (e *engine) stale(b *edge) bool {
@@ -51,16 +62,24 @@ func (e *engine) packet(j int, tag string, ping bool) Packet {
 	e.seq++
 	b := &e.edges[j]
 	p := Packet{Tag: tag, From: e.ID, To: j, Epoch: e.Epoch, Q: e.seq, S: e.Sent[j], R: e.recv[j], A: e.available(), C: e.requests, AQ: b.echo}
+	if b.healing {
+		p.H = 1
+	}
 	b.echo = 0
 	if !ping {
 		return p
 	}
 	b.lastProbe = e.step
-	if b.probe == 0 || e.expired(b) {
+	if (b.probe == 0 || e.expired(b)) && e.Epoch+b.serial < maxProbeSerial {
+		if b.probe != 0 && !b.ranged {
+			b.backoff = min(2*b.backoff, maxBackoff)
+		}
 		b.serial++
 		n := e.Epoch + b.serial
 		b.probe = n*(n+1) + 2*e.Epoch
-		if b.serial > 2 && b.serial%rangeEvery != 0 {
+		// Only an even probe ranges, so probes stay even until both RTT and
+		// demand cycle have closed once on this edge.
+		if b.ranged && b.cycle > 0 && b.serial%rangeEvery != 0 {
 			b.probe++
 		}
 		p.P = b.probe
@@ -98,7 +117,12 @@ func (e *engine) closeProbe(b *edge) {
 		diff := float64(max(1, e.step-b.openStep)) - b.w
 		b.w += beta * diff
 		b.variance = (1 - beta) * (b.variance + beta*diff*diff)
-		e.pool += smooth * (flight - e.pool)
+		if e.pooled {
+			e.pool += smooth * (flight - e.pool)
+		} else {
+			e.pool = flight
+			e.pooled = true
+		}
 		b.rttCI += beta * (flight - b.rttCI)
 		b.ranged = true
 	}
@@ -160,6 +184,7 @@ func (e *engine) receive(p Packet) {
 			b.unacked = e.step
 		}
 		b.k = k
+		b.peerHealing = p.H == 1
 		b.a = p.A
 		b.r = p.R
 		b.dq = p.C
@@ -177,6 +202,9 @@ func (e *engine) receive(p Packet) {
 	echo := b.probe != 0 && p.AQ == b.probe && p.Epoch == b.k.epoch
 	pulse := fresh && p.Tag == PL
 	if echo {
+		// The echo rides on a packet that carries the peer's full cumulative
+		// Sent, so this incarnation's recv for j is rebuilt.
+		b.healing = false
 		e.closeProbe(b)
 	}
 	if echo || pulse {
@@ -188,14 +216,15 @@ func (e *engine) receive(p Packet) {
 		b.echo = p.P
 	}
 	urgent := p.R < e.Sent[j] || p.Tag == PL
-	replay := p.A < 0 && p.R < e.Sent[j]
+	replay := (p.A < 0 || p.H == 1) && p.R < e.Sent[j]
 	if replay || advanced || newProbe && p.P%2 == 0 || urgent && (fresh || newProbe) {
 		e.emit(j, ST, false)
 	}
 }
 func (e *engine) low(a int64) bool {
 	for i := range e.edges {
-		if float64(a) <= gap*e.edges[i].rttCI {
+		b := &e.edges[i]
+		if float64(a) <= max(2, gap/max(1, b.w))*b.rttCI {
 			return true
 		}
 	}
@@ -208,13 +237,13 @@ func (e *engine) afterRequest() {
 	}
 	sum := a
 	var rich []int
-	stock := func(j int) int64 { b := e.edges[j]; return max(0, b.a+e.Sent[j]-b.r) }
+	stock := func(j int) int64 { b := e.edges[j]; return max(0, satAdd(b.a, e.Sent[j]-b.r)) }
 	for j := range e.edges {
 		if e.Contracts[j] != nil || e.stale(&e.edges[j]) {
 			continue
 		}
 		s := stock(j)
-		sum += s
+		sum = satAdd(sum, s)
 		if s > max(0, a) {
 			rich = append(rich, j)
 		}
@@ -230,6 +259,10 @@ func (e *engine) afterRequest() {
 	for _, j := range rich[:min(len(rich), fanout)] {
 		e.emit(j, PL, false)
 	}
+	select {
+	case e.kick <- struct{}{}:
+	default:
+	}
 }
 func (e *engine) targets() []int {
 	var due []int
@@ -241,7 +274,7 @@ func (e *engine) targets() []int {
 		if b.probe != 0 && b.echo == 0 && b.unacked < 0 && !e.expired(b) {
 			continue
 		}
-		if b.lastProbe < 0 || b.serial == 1 && b.probe == 0 || float64(e.step-b.lastProbe) >= max(gap, b.w) {
+		if b.lastProbe < 0 || b.ranged && b.cycle == 0 && b.probe == 0 || float64(e.step-b.lastProbe) >= max(gap, b.w) {
 			due = append(due, j)
 		}
 	}
@@ -272,7 +305,7 @@ func (e *engine) targets() []int {
 		}
 		b := &e.edges[j]
 		h := e.hints[j]
-		stock, demand := b.a+e.Sent[j]-b.r, b.nu()
+		stock, demand := satAdd(b.a, e.Sent[j]-b.r), b.nu()
 		if h.k.newer(b.k) && (low || h.a <= 0 || e.step-b.lastProbe > gap) {
 			stock = h.a
 			demand = float64(h.demand) / 1000
@@ -343,7 +376,7 @@ func (e *engine) control(targets []int) {
 		}
 		in := e.Sent[j] - b.r
 		nu := b.nu()
-		aj := float64(max(0, b.a+in))
+		aj := float64(max(0, satAdd(b.a, in)))
 		if b.a > 0 {
 			aj = float64(in) + max(0, float64(b.a)-(float64(e.step-b.seen)+b.w/2)*nu/b.w)
 		}
@@ -393,7 +426,8 @@ func (e *engine) control(targets []int) {
 	for _, p := range peers {
 		b := p.b
 		// A negative report requests replay only. Its missing credit may be from another edge.
-		if b.a < 0 || b.cycle == 0 || b.hold && b.a != 0 && b.pulse < e.step-elapsed {
+		// No gift crosses an edge whose recv is still being rebuilt on either side.
+		if b.healing || b.peerHealing || b.a < 0 || b.cycle == 0 || b.hold && b.a != 0 && b.pulse < e.step-elapsed {
 			continue
 		}
 		unacked := 0.0
