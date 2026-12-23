@@ -2,7 +2,7 @@ Vector conservation field | deterministic seeds 1..10 | exact sums, min..max ord
 V2.2 scalar proposals first. Pairwise votes and ranked feasible claims use only local stock and gossip.
 Donor-ID prefixes split a leg at the reported cut. Stale cuts may disagree. Only local soft holds expire.
 Matched attempt deltas, lower ID ties, two contrary cuts to switch. Local wake order only, no wire time.
-CentralLock = ideal instantaneous pooled online admission at node 0, reachable clients only, RPC cost omitted.
+CentralLock = ideal instantaneous pooled online admission at node 0, requires majority quorum, RPC cost omitted.
 Static and both fields share the same split, including alternating V1/V1b and V6 remainder.
 V1/V1b/V6/V9 use paired bursts. Every case runs on the async network: jitter, 7% duplication,
 8% extra delay, 3% loss (V5 12%). V4 isolates node 0, local schedulers 2.5x/0.4x/1x.
@@ -10,7 +10,7 @@ V5 crashes importer 1 after credit before ACK. recv is RAM, wiped on reboot and 
 idempotent peer replay max(recv, sent). Static/central lose ingress 1 at one third of demand duration.
 V9 gives node i only leg i of a full ticket (3 and 4 legs), so no pair can cover a ticket.
 V7 sells out before cancellation. Per seed 2 full refunds and 4 waves of 1+2 vs 3 returned legs.
-V8 CPU/RAM vs GPU, NVMe split evenly. Job vectors=((1, 2, 0, 1), (2, 4, 1, 2), (4, 8, 2, 2), (1, 6, 0, 2)), weights=1/5/3/1, durations=6..14.
+V8a/b share CPU/RAM/GPU/NVMe totals and workloads. Jobs=((1, 2, 0, 1), (2, 4, 1, 2), (4, 8, 2, 2), (1, 6, 0, 2)), weights=1/5/3/1, durations=6..14.
 Releases stop at workload end. Drain delivers transfers only. Orders are gross admissions, active is net.
 false = rejected with pooled capacity. occupied = active seat-legs. full_left = pooled full trips left.
 moves = transfer debits, coupled = moves including complementary units, reversals = all pair-lane changes.
@@ -20,58 +20,61 @@ duplicates, drops and drain. Wire audit counts original packets before network f
 PASS invalid wire rejected=18/18
 PASS touching intervals reuse a seat, bad coloring/capacity rejected=4/4
 PASS post-crash send (1,0) with balance [2,-1], full replay healed remaining debt
-PASS competing (1,1,1,1) vs (1,1,1,0) partial+empty gateway starved=0/20 oversells=0 leaks=0 seat_switches=0 wire_audited=4310/4310
+PASS competing (1,1,1,1) vs (1,1,1,0) partial+empty gateway starved=0/20 oversells=0 leaks=0 seat_switches=0 wire_audited=4406/4406
+PASS two-node (1,1,1) vs (1,1,0) fulfilled=10/10 transfers=13 false=67/10000 oversells=0 leaks=0
 PASS two donors one grant, lost-echo local hold expiry=10/10
 PASS scalar [1,0] cold donor=2/2, one transfer each
 PASS asymmetric demand=2/2, hotter recipient wins with either node ID
 Fixed-input replay under 1x and 2.5x/0.4x verifies byte-identical packets, WAL, ACKs and transfers.
-PASS causal replay V3_hotspot_shift 2/2 events=2455 packets=1370 transfers=192 coupled=7 releases=0
-PASS causal replay V7_refund_recirculation 2/2 events=774 packets=127 transfers=4 coupled=4 releases=14
-PASS causal replay V8_hetero_resource_bom 2/2 events=1959 packets=638 transfers=46 coupled=12 releases=47
+PASS causal replay V3_hotspot_shift 2/2 events=2456 packets=1374 transfers=176 coupled=16 releases=0
+PASS causal replay V7_refund_recirculation 2/2 events=794 packets=147 transfers=4 coupled=4 releases=14
+PASS causal replay V8a_mismatch_recovery 2/2 events=1975 packets=651 transfers=57 coupled=23 releases=51
+PASS causal replay V8b_balanced_layout 2/2 events=1957 packets=635 transfers=49 coupled=16 releases=52
 PASS durable refund/reboot/reuse=10/10 duplicate, foreign and unknown rejected
 PASS naive-mutable-refund detected=10/10 stale_replay=10/10 missed=0
-PASS noWAL-consumed detected=10/10 missed=0 audited_packets=6442
-PASS noWAL-sent detected=10/10 missed=0 audited_packets=6442
+PASS noWAL-consumed detected=10/10 missed=0 audited_packets=6934
+PASS noWAL-sent detected=10/10 missed=0 audited_packets=6934
+PASS 3-node cyclic pingpong auditor detected=1/1
 
 V1_complementary_trap N=2 K=6 C=1 requests=320
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 10 1..1 0 10 0 60 0 0 0 0 0 0 0 0 0 0 0 30
 StaticVectorEscrow 0 0..0 0 0 320 0 10 0 0 0 0 0 0 0 0 0 0 20
-IndependentScalarFields 2 0..1 0 2 268 12 8 2 0 0 0 0 0 6 0 1012 153681 26
-VectorConservationField 10 1..1 0 10 108 60 0 10 8 0 0 0 0 30 0 754 147373 50
+IndependentScalarFields 2 0..1 0 2 268 12 8 2 0 0 0 0 0 6 0 1039 164760 26
+VectorConservationField 10 1..1 0 10 113 60 0 10 8 0 0 0 0 30 0 778 154251 50
 
 V1b_complementary_bulk N=2 K=6 C=10 requests=1000
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 100 10..10 0 100 0 600 0 0 0 0 0 0 0 0 0 0 0 120
 StaticVectorEscrow 0 0..0 0 0 1000 0 100 0 0 0 0 0 0 0 0 0 0 20
-IndependentScalarFields 96 9..10 0 96 419 576 4 69 0 3 0 0 0 0 0 1662 254842 254
-VectorConservationField 100 10..10 0 100 125 600 0 73 4 3 0 0 0 12 0 1116 214831 266
+IndependentScalarFields 96 9..10 0 96 421 576 4 68 0 3 0 0 0 0 0 1690 272705 252
+VectorConservationField 100 10..10 0 100 127 600 0 72 4 3 0 0 0 12 0 1114 220105 264
 
 V2_12306_mixed_rush N=5 K=9 C=120 requests=3200
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 2042 190..223 0 2042 0 9859 0 0 0 0 0 0 0 0 0 0 0 2092
 StaticVectorEscrow 1633 155..183 0 1633 1567 8021 176 0 0 0 0 0 0 0 0 0 0 1683
-IndependentScalarFields 2037 190..218 0 2037 229 9812 0 2195 0 919 0 0 0 343 0 14562 2760673 6449
-VectorConservationField 2033 190..217 0 2033 262 9810 0 1828 14 723 0 0 0 222 0 13689 4395434 5704
+IndependentScalarFields 2034 192..220 0 2034 274 9823 0 2236 0 963 0 0 0 361 5 14899 2947750 6515
+VectorConservationField 2030 190..221 0 2030 277 9808 0 1840 43 735 0 0 0 218 5 14340 4683746 5725
 
 V3_hotspot_shift N=5 K=6 C=96 requests=2400
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 1690 157..185 0 1690 0 5708 0 0 0 0 0 0 0 0 0 0 0 1740
 StaticVectorEscrow 1066 95..119 0 1066 1334 3440 285 0 0 0 0 0 0 0 0 0 0 1116
-IndependentScalarFields 1693 158..182 0 1693 414 5670 0 1929 0 719 0 0 0 525 3 13650 2155891 5576
-VectorConservationField 1684 158..180 0 1684 457 5661 0 1899 51 737 0 0 0 560 3 13673 2920482 5511
+IndependentScalarFields 1690 157..180 0 1690 425 5668 0 1891 0 781 0 0 0 539 0 13792 2284367 5497
+VectorConservationField 1693 155..181 0 1693 438 5657 1 1702 137 656 0 0 0 425 0 13817 3025779 5131
 PASS both 0-4 endpoints reoriented from 0 to 4 exactly once=10/10
 
 V4_partition_skewed_clock N=3 K=6 C=120 requests=1440
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
-CentralLock 941 84..101 0 941 499 3669 470 0 0 0 0 0 0 0 0 0 0 971
-  partition accepted=262/761 (34.428%)
+CentralLock 679 56..81 0 679 761 2641 672 0 0 0 0 0 0 0 0 0 0 709
+  partition accepted=0/761 (0.000%)
 StaticVectorEscrow 1413 134..144 0 1413 27 5499 129 0 0 0 0 0 0 0 0 0 0 1443
   partition accepted=761/761 (100.000%)
-IndependentScalarFields 1365 125..142 0 1365 75 5286 170 454 0 122 0 0 0 2 93 3207 516060 2275
-  partition accepted=725/761 (95.269%)
-VectorConservationField 1366 125..142 0 1366 74 5291 169 452 1 124 0 0 0 2 93 3199 616371 2275
-  partition accepted=725/761 (95.269%)
+IndependentScalarFields 1377 127..144 0 1377 63 5343 159 474 0 130 0 0 0 1 67 3051 510670 2324
+  partition accepted=730/761 (95.926%)
+VectorConservationField 1381 127..144 0 1381 59 5370 156 480 5 124 0 0 0 1 62 3127 622215 2340
+  partition accepted=730/761 (95.926%)
 
 V5_crash_reboot N=4 K=6 C=96 requests=2400
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
@@ -79,17 +82,17 @@ CentralLock 1494 138..158 0 1494 127 5246 0 0 0 0 0 0 0 0 0 0 0 1544
   reboots=10 down_rejections=127 receipt_units_rebuilt=0
 StaticVectorEscrow 963 81..110 0 963 1437 3274 347 0 0 0 0 0 0 0 0 0 0 1013
   reboots=10 down_rejections=127 receipt_units_rebuilt=0
-IndependentScalarFields 1478 136..155 0 1478 415 5216 0 852 0 195 0 0 0 140 75 6639 1058303 3178
-  reboots=10 down_rejections=121 receipt_units_rebuilt=2709
-VectorConservationField 1473 136..155 0 1473 451 5223 0 759 11 134 0 0 0 105 75 6442 1521329 2987
-  reboots=10 down_rejections=121 receipt_units_rebuilt=2709
+IndependentScalarFields 1486 140..154 0 1486 412 5187 0 990 0 279 0 0 0 129 17 6917 1150654 3447
+  reboots=10 down_rejections=130 receipt_units_rebuilt=2832
+VectorConservationField 1479 138..155 0 1479 430 5211 0 910 34 228 0 0 0 99 15 6934 1660805 3269
+  reboots=10 down_rejections=130 receipt_units_rebuilt=2832
 
 V6_micro_last_seat N=3 K=4 C=4 requests=600
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 40 4..4 0 40 0 160 0 0 0 0 0 0 0 0 0 0 0 70
 StaticVectorEscrow 30 3..3 0 30 570 120 10 0 0 0 0 0 0 0 0 0 0 60
-IndependentScalarFields 32 3..4 0 32 469 128 8 4 0 0 0 0 0 8 0 2940 398489 70
-VectorConservationField 40 4..4 0 40 145 160 0 12 8 0 0 0 0 24 0 2144 386490 94
+IndependentScalarFields 32 3..4 0 32 469 128 8 4 0 0 0 0 0 8 0 2967 422725 70
+VectorConservationField 40 4..4 0 40 80 160 0 10 9 0 0 0 0 20 0 2032 372524 90
 
 V7_refund_recirculation N=2 K=6 C=12 requests=2680
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
@@ -97,48 +100,63 @@ CentralLock 340 34..34 140 200 0 720 0 0 0 0 0 0 0 0 0 0 0 500
   full_after_refunds=60 above_full_refunds=40
 StaticVectorEscrow 300 30..30 140 160 1875 480 40 0 0 0 0 0 0 0 0 0 0 460
   full_after_refunds=20 above_full_refunds=0
-IndependentScalarFields 340 34..34 140 200 894 720 0 51 0 0 0 0 0 0 0 2634 408392 602
+IndependentScalarFields 340 34..34 140 200 894 720 0 51 0 0 0 0 0 0 0 2641 432193 602
   full_after_refunds=60 above_full_refunds=40
-VectorConservationField 340 34..34 140 200 417 720 0 40 40 0 0 0 0 120 0 1464 293334 580
+VectorConservationField 340 34..34 140 200 409 720 0 40 37 0 0 0 0 120 0 1513 307580 580
   full_after_refunds=60 above_full_refunds=40
   vector vs StaticVectorEscrow orders=+40 wins=10 ties=0 losses=0
   vector vs IndependentScalarFields orders=+0 wins=0 ties=10 losses=0
 
-V8_hetero_resource_bom N=2 K=4 C=(8, 16, 3, 8) requests=4000
+V8a_mismatch_recovery N=2 K=4 C=(8, 16, 3, 8) requests=4000
+  total=(8, 16, 3, 8) per_node_static_scalar_vector=[[8, 16, 0, 4], [0, 0, 3, 4]]
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 739 69..80 704 35 0 - - 0 0 0 0 0 0 0 0 0 0 1463
   admitted_by_type=(234, 408, 36, 61) net_active_resources=(58, 132, 23, 62)
 StaticVectorEscrow 285 24..35 273 12 3418 - - 0 0 0 0 0 0 0 0 0 0 578
   admitted_by_type=(150, 0, 0, 135) net_active_resources=(12, 52, 0, 19)
-IndependentScalarFields 600 53..65 576 24 1400 - - 560 0 579 0 0 0 8 0 6425 904670 2314
-  admitted_by_type=(199, 334, 16, 51) net_active_resources=(42, 88, 17, 41)
-VectorConservationField 606 50..65 577 29 1095 - - 335 163 265 23 3 0 100 0 5400 1071620 1872
-  admitted_by_type=(189, 332, 28, 57) net_active_resources=(49, 110, 20, 52)
-  vector vs StaticVectorEscrow orders=+321 wins=10 ties=0 losses=0
-  vector vs IndependentScalarFields orders=+6 wins=4 ties=1 losses=5
+IndependentScalarFields 594 54..64 571 23 1443 - - 573 0 628 0 0 0 8 0 6589 993810 2328
+  admitted_by_type=(194, 335, 14, 51) net_active_resources=(42, 100, 18, 44)
+VectorConservationField 617 53..69 588 29 1284 - - 511 219 447 26 3 0 164 0 6048 1256776 2246
+  admitted_by_type=(204, 345, 20, 48) net_active_resources=(47, 106, 18, 50)
+  vector vs StaticVectorEscrow orders=+332 wins=10 ties=0 losses=0
+  vector vs IndependentScalarFields orders=+23 wins=6 ties=1 losses=3
+
+V8b_balanced_layout N=2 K=4 C=(8, 16, 3, 8) requests=4000
+  total=(8, 16, 3, 8) per_node_static_scalar_vector=[[4, 8, 1, 4], [4, 8, 2, 4]]
+method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
+CentralLock 739 69..80 704 35 0 - - 0 0 0 0 0 0 0 0 0 0 1463
+  admitted_by_type=(234, 408, 36, 61) net_active_resources=(58, 132, 23, 62)
+StaticVectorEscrow 661 58..70 630 31 1112 - - 0 0 0 0 0 0 0 0 0 0 1311
+  admitted_by_type=(231, 377, 19, 34) net_active_resources=(52, 116, 19, 51)
+IndependentScalarFields 625 56..68 600 25 1595 - - 593 0 685 0 0 0 10 0 6629 1004957 2428
+  admitted_by_type=(232, 335, 15, 43) net_active_resources=(44, 92, 18, 43)
+VectorConservationField 632 55..70 601 31 1220 - - 549 190 470 24 3 0 154 0 6221 1295049 2348
+  admitted_by_type=(206, 361, 20, 45) net_active_resources=(49, 122, 18, 55)
+  vector vs StaticVectorEscrow orders=-29 wins=1 ties=1 losses=8
+  vector vs IndependentScalarFields orders=+7 wins=6 ties=1 losses=3
 
 V9_nway_3leg_starvation N=3 K=3 C=1 requests=360
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 10 1..1 0 10 0 30 0 0 0 0 0 0 0 0 0 0 0 40
 StaticVectorEscrow 0 0..0 0 0 360 0 10 0 0 0 0 0 0 0 0 0 0 30
-IndependentScalarFields 2 0..1 0 2 304 6 8 18 0 12 0 0 0 29 0 2864 361304 68
-VectorConservationField 10 1..1 0 10 70 30 0 34 20 8 0 0 0 45 0 2157 362727 108
-  IndependentScalarFields starved_seeds=8/10 nway_legs=0 nway_turns=0 duplicates=195 drops=95
-  VectorConservationField starved_seeds=0/10 nway_legs=17 nway_turns=0 duplicates=146 drops=72
+IndependentScalarFields 1 0..1 0 1 330 3 9 44 0 0 0 0 0 50 0 3024 401343 119
+VectorConservationField 10 1..1 0 10 58 30 0 20 16 0 0 0 0 20 0 2178 374245 80
+  IndependentScalarFields starved_seeds=9/10 nway_legs=0 nway_turns=0 duplicates=209 drops=96
+  VectorConservationField starved_seeds=0/10 nway_legs=16 nway_turns=0 duplicates=146 drops=72
 
 V9b_nway_4leg_starvation N=4 K=4 C=1 requests=480
 method orders min..max released active false occupied full_left moves coupled reversals turns max_turns pingpong last stalls packets bytes checks
 CentralLock 10 1..1 0 10 0 40 0 0 0 0 0 0 0 0 0 0 0 50
 StaticVectorEscrow 0 0..0 0 0 480 0 10 0 0 0 0 0 0 0 0 0 0 40
-IndependentScalarFields 1 0..1 0 1 442 4 9 11 0 0 0 0 0 14 0 5930 813030 63
-VectorConservationField 10 1..1 0 10 121 40 0 54 39 7 0 0 0 69 0 4799 884451 158
-  IndependentScalarFields starved_seeds=9/10 nway_legs=0 nway_turns=0 duplicates=427 drops=197
-  VectorConservationField starved_seeds=0/10 nway_legs=29 nway_turns=0 duplicates=351 drops=155
+IndependentScalarFields 1 0..1 0 1 442 4 9 11 0 0 0 0 0 12 0 6037 867447 63
+VectorConservationField 10 1..1 0 10 94 40 0 32 30 2 0 0 0 32 0 4845 907861 114
+  IndependentScalarFields starved_seeds=9/10 nway_legs=0 nway_turns=0 duplicates=434 drops=201
+  VectorConservationField starved_seeds=0/10 nway_legs=30 nway_turns=0 duplicates=348 drops=156
 
-PASS main runs=440/440 failed=0 ledger_checks=55563 matched_leg_cuts=170972 wire_audited=116362/116362
-PASS active rail coloring=400/400 assigned=25634/25634 seat_legs_checked=101951 seat_switches=0 seat_conflicts=0
-PASS weighted resource audits=40/40 oversells=0 negative_balances=0 mass_errors=0
-PASS WAL_mismatches=0 residual_flight=0 leaks=0 coupled_turns=23 coupled_pingpong=0 nway_turns=24 nway_pingpong=0
-Limits: simulated in-memory WAL and crash faults, no disk/CPU latency, no real-time seat selection or global FIFO.
+PASS main runs=480/480 failed=0 ledger_checks=63503 matched_leg_cuts=190506 wire_audited=132222/132222
+PASS boarding-time rail interval coloring=400/400 assigned_orders=25412/25412 seat_legs_checked=101018 seat_switches=0 seat_conflicts=0
+PASS weighted resource audits=80/80 oversells=0 negative_balances=0 mass_errors=0
+PASS WAL_mismatches=0 residual_flight=0 leaks=0 coupled_turns=50 coupled_pingpong=0 nway_turns=62 nway_pingpong=0 cycle_pingpong=0
+Limits: simulated in-memory WAL and crash faults, no disk/CPU latency, no global FIFO. Interval-graph coloring proves check-in/boarding-time zero-switch seat assignment from leg-capacity conservation, not booking-time fixed seats.
 Fixed-input replay does not imply identical live schedules. Scalar moves may reverse. Local votes can disagree.
 A greedy central pool is no offline optimum. Results cover these workloads only, no throughput or liveness guarantee.

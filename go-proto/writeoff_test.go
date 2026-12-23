@@ -1,7 +1,6 @@
 package field
 
 import (
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,37 +14,18 @@ import (
 
 const woCluster = "writeoff-cluster"
 
-// woWitnesses is a 2-of-3 strict-majority witness set for offline artifacts.
-type woWitnesses struct {
-	pubs  []ed25519.PublicKey
-	privs []ed25519.PrivateKey
-}
-
-func newWitnesses(t *testing.T) woWitnesses {
-	var w woWitnesses
-	for range 3 {
-		pub, priv, err := ed25519.GenerateKey(nil)
-		check(t, err)
-		w.pubs, w.privs = append(w.pubs, pub), append(w.privs, priv)
+func woConfig(id, n int, root string) Config {
+	return Config{
+		ID:        id,
+		N:         n,
+		Initial:   20,
+		Mode:      ModeGroupCommit,
+		ClusterID: woCluster,
+		Dir:       filepath.Join(root, fmt.Sprint(id)),
 	}
-	return w
-}
-func (w woWitnesses) sign(msg []byte, signers ...int) []QuorumSig {
-	if len(signers) == 0 {
-		signers = []int{0, 2}
-	}
-	var out []QuorumSig
-	for _, s := range signers {
-		out = append(out, QuorumSig{uint32(s), ed25519.Sign(w.privs[s], msg)})
-	}
-	return out
-}
-func (w woWitnesses) config(id int, root string) Config {
-	return Config{ID: id, N: 3, Initial: 20, Mode: ModeGroupCommit, ClusterID: woCluster, Witnesses: w.pubs, WitnessQuorum: Quorum{M: 2}, Dir: filepath.Join(root, fmt.Sprint(id))}
 }
 
 func TestPermanentDiskBurnContracts(t *testing.T) {
-	w := newWitnesses(t)
 	bin := buildNode(t)
 	for _, terminal := range []bool{false, true} {
 		t.Run(fmt.Sprintf("A_fenced_final_%t", terminal), func(t *testing.T) {
@@ -53,7 +33,7 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 			var cfg [3]Config
 			var nodes [3]*Node
 			for i := range nodes {
-				cfg[i] = w.config(i, root)
+				cfg[i] = woConfig(i, 3, root)
 				nodes[i] = start(t, cfg[i])
 			}
 			in, err := nodes[0].Transfer(2, 5)
@@ -66,15 +46,16 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 			check(t, err)
 			check(t, nodes[2].Consume(2001, 4))
 			check(t, nodes[2].Consume(2002, 3))
-			cut := FenceTombstone{ClusterID: woCluster, Dead: 2, Recipient: 0, Generation: 7, Initial: 20, Checkpoint: 4, ToDead: make([]int64, 3), FromDead: make([]int64, 3), Final: terminal}
+			checkpoint := int64(4)
+			amount := int64(0)
 			if terminal {
-				z, err := nodes[2].Seal(cut.Generation)
+				z, err := nodes[2].Seal(7)
 				check(t, err)
-				cut.Checkpoint = 0
+				checkpoint = 0
 				for _, s := range z.Sales {
-					cut.Checkpoint += s.Delta
+					checkpoint += s.Delta
 				}
-				cut.Amount = 10
+				amount = 10
 			}
 			check(t, nodes[2].Close())
 			p := newProxy(t, 3)
@@ -99,37 +80,54 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 				fresh.Close()
 				t.Fatal("missing disk recreated quota on restart")
 			}
+			// Phase 1: survivors must freeze the dead peer locally before any cut.
+			premature := FenceTombstone{
+				ClusterID: woCluster, Dead: 2, Recipient: 0, Generation: 7, Initial: 20,
+				Checkpoint: checkpoint, Amount: amount, Survivors: []int{0, 1},
+				ToDead: []int64{5, 0, 0}, FromDead: []int64{0, 3, 0}, Final: terminal,
+			}
+			if _, err := nodes[0].ApplyFencedWriteOff(premature); !errors.Is(err, ErrContract) {
+				t.Fatal("cut accepted before local FreezeDeadPeer")
+			}
+			var proofs []FreezeProof
 			for i := range 2 {
+				fp, err := nodes[i].FreezeDeadPeer(2)
+				check(t, err)
 				l, err := AuditWAL(cfg[i].Dir, i, 3, 20)
 				check(t, err)
-				cut.ToDead[i] = l.Sent[2]
-				cut.FromDead[i] = l.Witness[2]
+				if !l.Frozen[2] || fp.Survivor != i || fp.ToDead != l.Sent[2] || fp.FromDead != l.Witness[2] {
+					t.Fatal("freeze proof mismatch", fp, l.Frozen)
+				}
+				proofs = append(proofs, fp)
 			}
-			sig := w.sign(cut.SigningBytes())
-			bad := cut
-			bad.Amount++
-			if _, err := nodes[0].ApplyFencedWriteOff(bad, sig); !errors.Is(err, ErrContract) {
-				t.Fatal("tampered cut")
-			}
-			// One witness is below the 2-of-3 policy; a duplicate signer does not count twice.
-			for _, few := range [][]QuorumSig{sig[:1], {sig[0], sig[0]}} {
-				if _, err := nodes[0].ApplyFencedWriteOff(cut, few); !errors.Is(err, ErrContract) {
-					t.Fatal("sub-quorum cut accepted")
+			cut, err := PlanWriteOff(WriteOffPlan{
+				ClusterID: woCluster, N: 3, Dead: 2, Recipient: 0, Generation: 7, Initial: 20,
+				Checkpoint: checkpoint, Amount: amount, Proofs: proofs, Final: terminal,
+			})
+			check(t, err)
+			// One survivor is below strict majority (2*1 <= 3); duplicate survivor does not count twice.
+			for _, badSurvivors := range [][]int{{0}, {0, 0}} {
+				few := cut
+				few.Survivors = badSurvivors
+				if _, err := nodes[0].ApplyFencedWriteOff(few); !errors.Is(err, ErrContract) {
+					t.Fatalf("sub-majority cut accepted: %v", badSurvivors)
 				}
 			}
 			foreign := cut
 			foreign.ClusterID = "other-cluster"
-			if _, err := nodes[0].ApplyFencedWriteOff(foreign, w.sign(foreign.SigningBytes())); !errors.Is(err, ErrContract) {
+			if _, err := nodes[0].ApplyFencedWriteOff(foreign); !errors.Is(err, ErrContract) {
 				t.Fatal("cross-cluster cut accepted")
 			}
 			if !terminal {
-				if _, err := nodes[0].ApplyFencedWriteOff(bad, w.sign(bad.SigningBytes())); !errors.Is(err, ErrContract) {
+				bad := cut
+				bad.Amount = 1
+				if _, err := nodes[0].ApplyFencedWriteOff(bad); !errors.Is(err, ErrContract) {
 					t.Fatal("unproven mint")
 				}
 			}
 			var book Contract
 			for _, i := range []int{1, 0} {
-				a, err := nodes[i].ApplyFencedWriteOff(cut, sig)
+				a, err := nodes[i].ApplyFencedWriteOff(cut)
 				check(t, err)
 				if i == 0 {
 					book = a
@@ -138,7 +136,7 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 				}
 				check(t, nodes[i].Close())
 				nodes[i] = reopen(t, cfg[i])
-				if _, err := nodes[i].ApplyFencedWriteOff(cut, sig); err != ErrContract {
+				if _, err := nodes[i].ApplyFencedWriteOff(cut); err != ErrContract {
 					t.Fatal("double issuance")
 				}
 				out.To = i
@@ -171,7 +169,7 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 		var cfg [3]Config
 		var nodes [3]*Node
 		for i := range nodes {
-			cfg[i] = w.config(i, root)
+			cfg[i] = woConfig(i, 3, root)
 			nodes[i] = start(t, cfg[i])
 		}
 		out, err := nodes[2].Transfer(1, 3)
@@ -183,10 +181,19 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 		snapshot, err := os.ReadFile(filepath.Join(cfg[2].Dir, "ledger.wal"))
 		check(t, err)
 		check(t, os.RemoveAll(cfg[2].Dir))
-		cut := FenceTombstone{ClusterID: woCluster, Dead: 2, Recipient: 0, Generation: 9, Initial: 20, Checkpoint: 4, Amount: 8, ToDead: []int64{0, 0, 0}, FromDead: []int64{0, 3, 0}, Compensable: true}
-		sig := w.sign(cut.SigningBytes())
+		var proofs []FreezeProof
 		for _, i := range []int{1, 0} {
-			_, err = nodes[i].ApplyCompensableReissue(cut, sig)
+			fp, err := nodes[i].FreezeDeadPeer(2)
+			check(t, err)
+			proofs = append(proofs, fp)
+		}
+		cut, err := PlanWriteOff(WriteOffPlan{
+			ClusterID: woCluster, N: 3, Dead: 2, Recipient: 0, Generation: 9, Initial: 20,
+			Checkpoint: 4, Amount: 8, Proofs: proofs, Compensable: true,
+		})
+		check(t, err)
+		for _, i := range []int{1, 0} {
+			_, err = nodes[i].ApplyCompensableReissue(cut)
 			check(t, err)
 		}
 		if state(t, nodes[0]).Available != 20 {
@@ -213,11 +220,12 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 		}
 		check(t, nodes[0].Close())
 		nodes[0] = reopen(t, cfg[0])
-		signed := w.sign(z.SigningBytes(), 1, 2)
-		if _, err := nodes[0].ReconcileZombie(z, sig); err != ErrContract {
-			t.Fatal("unverified sales")
+		badGen := z
+		badGen.Generation++
+		if _, err := nodes[0].ReconcileZombie(badGen); err != ErrContract {
+			t.Fatal("wrong generation accepted")
 		}
-		book, err := nodes[0].ReconcileZombie(z, signed)
+		book, err := nodes[0].ReconcileZombie(z)
 		check(t, err)
 		want := []CompensationContract{{202, 2}, {203, 3}}
 		if book.ExposureBound != 8 || book.ZombieOverlap != 5 || book.ZombieOverlap > book.ExposureBound || !slices.Equal(book.Compensation, want) || book.FinalConsumed+book.Used-book.ZombieOverlap+book.WrittenOff != 17 {
@@ -237,14 +245,14 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 		}
 		nodes[0] = reopen(t, cfg[0])
 		check(t, nodes[0].ConsumeContingent(2, 301, 7))
-		resumed, err := nodes[0].ReconcileZombie(z, signed)
+		resumed, err := nodes[0].ReconcileZombie(z)
 		check(t, err)
 		if !slices.Equal(resumed.Compensation, want) {
 			t.Fatal("torn claim replay", resumed)
 		}
 		check(t, nodes[0].Close())
 		nodes[0] = reopen(t, cfg[0])
-		if _, err := nodes[0].ReconcileZombie(z, signed); err != ErrContract {
+		if _, err := nodes[0].ReconcileZombie(z); err != ErrContract {
 			t.Fatal("double compensation")
 		}
 		l, err := AuditWAL(cfg[0].Dir, 0, 3, 20)
@@ -256,38 +264,41 @@ func TestPermanentDiskBurnContracts(t *testing.T) {
 	})
 }
 
-// Node 2 dies and its provably unspent capacity is reissued to node 0. Then
-// node 0 dies after selling those reissued units. The second cut must carry
-// PriorReissued, or the honest checkpoint exceeds the dead node's credit.
+// In a 5-node cluster, node 4 dies and its provably unspent capacity is
+// reissued to node 0 (4/5 majority). Then node 0 dies after selling those
+// reissued units. The second cut (3/5 majority) carries PriorReissued and
+// node 4's prior frozen edge without deadlocking on already-written-off node 4.
 func TestCascadingWriteOffContingentRetry(t *testing.T) {
-	w := newWitnesses(t)
+	const n = 5
 	root := scratch(t)
-	var cfg [3]Config
-	var nodes [3]*Node
+	var cfg [n]Config
+	var nodes [n]*Node
 	for i := range nodes {
-		cfg[i] = w.config(i, root)
+		cfg[i] = woConfig(i, n, root)
 		nodes[i] = start(t, cfg[i])
 	}
-	in, err := nodes[0].Transfer(2, 5)
+	in, err := nodes[0].Transfer(4, 5)
 	check(t, err)
-	_, err = nodes[2].Receive(in)
+	_, err = nodes[4].Receive(in)
 	check(t, err)
-	check(t, nodes[2].Consume(2001, 4))
-	z, err := nodes[2].Seal(1)
+	check(t, nodes[4].Consume(2001, 4))
+	z, err := nodes[4].Seal(1)
 	check(t, err)
-	check(t, nodes[2].Close())
-	edges := func(dead int, survivors ...int) (to, from []int64) {
-		to, from = make([]int64, 3), make([]int64, 3)
-		for _, i := range survivors {
-			s := state(t, nodes[i])
-			to[i], from[i] = s.Sent[dead], s.Witness[dead]
-		}
-		return
+	check(t, nodes[4].Close())
+
+	var proofs1 []FreezeProof
+	for _, i := range []int{0, 1, 2, 3} {
+		fp, err := nodes[i].FreezeDeadPeer(4)
+		check(t, err)
+		proofs1 = append(proofs1, fp)
 	}
-	to, from := edges(2, 0, 1)
-	cut1 := FenceTombstone{ClusterID: woCluster, Dead: 2, Recipient: 0, Generation: 1, Initial: 20, Checkpoint: z.Sales[0].Delta, Amount: 10, ToDead: to, FromDead: from, Final: true}
-	for _, i := range []int{1, 0} {
-		_, err := nodes[i].ApplyFencedWriteOff(cut1, w.sign(cut1.SigningBytes()))
+	cut1, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: n, Dead: 4, Recipient: 0, Generation: 1, Initial: 20,
+		Checkpoint: z.Sales[0].Delta, Amount: 10, Proofs: proofs1, Final: true,
+	})
+	check(t, err)
+	for _, i := range []int{3, 2, 1, 0} {
+		_, err := nodes[i].ApplyFencedWriteOff(cut1)
 		check(t, err)
 	}
 	if a := state(t, nodes[0]).Available; a != 25 {
@@ -296,25 +307,43 @@ func TestCascadingWriteOffContingentRetry(t *testing.T) {
 	check(t, nodes[0].Consume(101, 20))
 	check(t, nodes[0].Close())
 
-	to, from = edges(0, 1)
-	// Node 2's frozen edge is gateway data: it witnessed node 0's 5 units.
-	from[2] = 5
-	cut2 := FenceTombstone{ClusterID: woCluster, Dead: 0, Recipient: 1, Generation: 2, Initial: 20, Checkpoint: 20, Amount: 4, ToDead: to, FromDead: from, Compensable: true}
-	if _, err := nodes[1].ApplyCompensableReissue(cut2, w.sign(cut2.SigningBytes())); !errors.Is(err, ErrContract) {
+	var proofs2 []FreezeProof
+	for _, i := range []int{1, 2, 3} {
+		fp, err := nodes[i].FreezeDeadPeer(0)
+		check(t, err)
+		proofs2 = append(proofs2, fp)
+	}
+	// Node 4 was already written off; its frozen edge witnessed 5 units from node 0.
+	priorFrom := make([]int64, n)
+	priorFrom[4] = 5
+	if _, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: n, Dead: 0, Recipient: 1, Generation: 2, Initial: 20,
+		Checkpoint: 20, Amount: 4, Proofs: proofs2, PriorFromDead: priorFrom, Compensable: true,
+	}); !errors.Is(err, ErrContract) {
 		t.Fatal("cut without PriorReissued accepted a checkpoint above the dead node's credit")
 	}
-	cut2.PriorReissued = cut1.Amount
-	book, err := nodes[1].ApplyCompensableReissue(cut2, w.sign(cut2.SigningBytes()))
+	cut2, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: n, Dead: 0, Recipient: 1, Generation: 2, Initial: 20,
+		PriorReissued: cut1.Amount, Checkpoint: 20, Amount: 4, Proofs: proofs2, PriorFromDead: priorFrom, Compensable: true,
+	})
 	check(t, err)
+	var book Contract
+	for _, i := range []int{3, 2, 1} {
+		c, err := nodes[i].ApplyCompensableReissue(cut2)
+		check(t, err)
+		if i == 1 {
+			book = c
+		}
+	}
 	if book.MaxRemainingAtDead != 25 || book.Checkpoint != 20 || book.UnobservedWindow != 5 || book.Contingent != 4 {
 		t.Fatal(book)
 	}
-	if _, err := nodes[1].ApplyCompensableReissue(cut2, w.sign(cut2.SigningBytes())); !errors.Is(err, ErrContract) {
+	if _, err := nodes[1].ApplyCompensableReissue(cut2); !errors.Is(err, ErrContract) {
 		t.Fatal("double issuance")
 	}
 	check(t, nodes[1].ConsumeContingent(0, 401, 3))
 	check(t, nodes[1].ConsumeContingent(0, 401, 3))
-	if !errors.Is(nodes[1].ConsumeContingent(2, 401, 3), ErrOrder) {
+	if !errors.Is(nodes[1].ConsumeContingent(4, 401, 3), ErrOrder) {
 		t.Fatal("contingent retry accepted under wrong dead-node contract")
 	}
 	if !errors.Is(nodes[1].ConsumeContingent(99, 401, 3), ErrFenced) {
@@ -328,56 +357,271 @@ func TestCascadingWriteOffContingentRetry(t *testing.T) {
 	}
 	check(t, nodes[1].ConsumeContingent(0, 402, 1))
 	check(t, nodes[1].Close())
-	l, err := AuditWAL(cfg[1].Dir, 1, 3, 20)
+	l, err := AuditWAL(cfg[1].Dir, 1, n, 20)
 	check(t, err)
 	c := l.Contracts[0]
-	if c.Used != 4 || l.Orders[401] != -3 || l.Orders[402] != -1 || !slices.Equal(l.Sales, []Sale{{401, 3}, {402, 1}}) || l.Contracts[2] == nil {
-		t.Fatal("contingent retries booked twice", c, l.Sales)
+	if c.Used != 4 || l.Orders[401] != -3 || l.Orders[402] != -1 || len(l.Sales) != 0 || !slices.Equal(l.ContingentSales[0], []Sale{{401, 3}, {402, 1}}) || l.Contracts[4] == nil {
+		t.Fatal("contingent retries booked twice or polluted Sales", c, l.Sales, l.ContingentSales)
 	}
-	t.Logf("cascade: dead2 upper=25 reissued=10 -> node0 sold=20 > Initial-out=15; cut(dead0) PriorReissued=0 rejected, PriorReissued=10 upper=25 checkpoint=20 contingent=4 used=%d retries_booked_once=true", c.Used)
+	t.Logf("cascade(N=5): dead4(4/5) upper=25 reissued=10 -> node0 sold=20; dead0(3/5) PriorReissued=10 upper=25 checkpoint=20 contingent=4 used=%d retries_booked_once=true", c.Used)
 }
 
-// Every committed consume appends an Ed25519 receipt; after a restart the new
-// epoch's genesis commits to the previous tip and totals, so a verifier that
-// forgets the prior epoch (amnesia) rejects the chain.
-func TestRuntimeReceiptChainAcrossRestart(t *testing.T) {
-	kr, err := NewNodeKeyring("receipt-cluster", 2, 1)
-	check(t, err)
-	pub := kr.Public()
-	c := Config{ID: 0, N: 2, Initial: 10, Mode: ModeGroupCommit, Dir: filepath.Join(scratch(t), "0"), ClusterID: kr.ClusterID, SignKey: kr.NodePrivateKey(0)}
-	n := start(t, c)
-	check(t, n.Consume(1, 3))
-	check(t, n.Consume(2, 2))
-	check(t, n.Consume(2, 2))
-	chain1, carry1, err := n.Receipts()
-	check(t, err)
-	consumed, _, tip1, err := VerifyReceiptChainCarry(pub, 0, 1, carry1, chain1.Receipts)
-	check(t, err)
-	if carry1 != (EpochCarry{}) || len(chain1.Receipts) != 2 || consumed[0] != 5 || tip1 != chain1.Tip {
-		t.Fatal("epoch 1 chain", len(chain1.Receipts), consumed)
+// Phase-1 FreezeDeadPeer must permanently block late in-flight UDP packets from
+// the dead node (including across survivor restarts) so the cut's Witness never
+// drifts after the survivor reports its frozen counter.
+func TestFreezePreventsInFlightOversell(t *testing.T) {
+	root := scratch(t)
+	var cfg [3]Config
+	var nodes [3]*Node
+	for i := range nodes {
+		cfg[i] = woConfig(i, 3, root)
+		nodes[i] = start(t, cfg[i])
 	}
-	check(t, n.Close())
-	n = reopen(t, c)
-	check(t, n.Consume(3, 1))
-	chain2, carry2, err := n.Receipts()
+	// Node 2 sends 5 units in flight to node 0, then disappears before delivery.
+	inflight, err := nodes[2].Transfer(0, 5)
 	check(t, err)
-	if carry2 != (EpochCarry{PrevTip: tip1, Consumed: 5}) || chain2.Epoch != 2 {
-		t.Fatal("carry not bound to previous epoch", carry2)
+	check(t, nodes[2].Close())
+
+	// Phase-2 cut must be rejected before local Phase-1 freeze.
+	premature := FenceTombstone{
+		ClusterID: woCluster, Dead: 2, Recipient: 0, Generation: 1, Initial: 20,
+		Checkpoint: 0, Amount: 10, Survivors: []int{0, 1},
+		ToDead: []int64{0, 0, 0}, FromDead: []int64{0, 0, 0}, Compensable: true,
 	}
-	consumed, _, _, err = VerifyReceiptChainCarry(pub, 0, 2, carry2, chain2.Receipts)
+	if _, err := nodes[0].ApplyCompensableReissue(premature); !errors.Is(err, ErrContract) {
+		t.Fatal("compensable cut accepted before FreezeDeadPeer")
+	}
+
+	// Survivors freeze node 2 before the late packet arrives.
+	var proofs []FreezeProof
+	for i := range 2 {
+		fp, err := nodes[i].FreezeDeadPeer(2)
+		check(t, err)
+		if fp.ToDead != 0 || fp.FromDead != 0 {
+			t.Fatalf("unexpected frozen edge on %d: %+v", i, fp)
+		}
+		proofs = append(proofs, fp)
+	}
+	cut, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: 3, Dead: 2, Recipient: 0, Generation: 1, Initial: 20,
+		Checkpoint: 0, Amount: 10, Proofs: proofs, Compensable: true,
+	})
 	check(t, err)
-	if consumed[0] != 1 {
-		t.Fatal(consumed)
+	// Late in-flight packet arrives after freeze: must be dropped and must not credit Witness/Available.
+	if _, err := nodes[0].Receive(inflight); !errors.Is(err, ErrFenced) {
+		t.Fatalf("late in-flight packet accepted after freeze: %v", err)
 	}
-	mustReject(t, "amnesia", func() error {
-		_, _, _, err := VerifyReceiptChainCarry(pub, 0, 2, EpochCarry{}, chain2.Receipts)
-		return err
-	}(), ErrChain)
-	other := *pub
-	other.ClusterID = "other-cluster"
-	mustReject(t, "cross-cluster", func() error {
-		_, _, _, err := VerifyReceiptChainCarry(&other, 0, 2, carry2, chain2.Receipts)
-		return err
-	}(), ErrCluster)
-	t.Logf("runtime receipts: epoch1=%d epoch2=%d carry_consumed=%d amnesia=ErrChain cross_cluster=ErrCluster", len(chain1.Receipts), len(chain2.Receipts), carry2.Consumed)
+	if s := state(t, nodes[0]); s.Witness[2] != 0 || s.Available != 20 || !s.Frozen[2] {
+		t.Fatalf("freeze did not protect survivor state: %+v", s)
+	}
+	// Freeze must survive restart before Phase-2 cut is applied.
+	check(t, nodes[0].Close())
+	nodes[0] = reopen(t, cfg[0])
+	if _, err := nodes[0].Receive(inflight); !errors.Is(err, ErrFenced) {
+		t.Fatalf("late in-flight packet accepted after freeze+restart: %v", err)
+	}
+	if err := nodes[0].Admit(2); !errors.Is(err, ErrFenced) {
+		t.Fatalf("frozen peer admitted after restart: %v", err)
+	}
+	if _, err := nodes[0].Transfer(2, 1); !errors.Is(err, ErrFenced) {
+		t.Fatalf("transfer to frozen peer succeeded after restart: %v", err)
+	}
+	for i := range 2 {
+		_, err := nodes[i].ApplyCompensableReissue(cut)
+		check(t, err)
+	}
+}
+
+// Contingent sales booked under another dead node's contract must never enter
+// Ledger.Sales, so if the recipient later fails and is sealed, its ZombieReport
+// reconciles cleanly against its own MaxRemainingAtDead.
+func TestContingentSalesIsolatedOnCascadingFailure(t *testing.T) {
+	const n = 5
+	root := scratch(t)
+	var cfg [n]Config
+	var nodes [n]*Node
+	for i := range nodes {
+		cfg[i] = woConfig(i, n, root)
+		nodes[i] = start(t, cfg[i])
+	}
+	check(t, nodes[4].Close())
+
+	// Dead node 4 (4/5 majority): node 0 gets 8 contingent units.
+	var proofs1 []FreezeProof
+	for i := range 4 {
+		fp, err := nodes[i].FreezeDeadPeer(4)
+		check(t, err)
+		proofs1 = append(proofs1, fp)
+	}
+	cut1, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: n, Dead: 4, Recipient: 0, Generation: 1, Initial: 20,
+		Checkpoint: 0, Amount: 8, Proofs: proofs1, Compensable: true,
+	})
+	check(t, err)
+	for _, i := range []int{3, 2, 1, 0} {
+		_, err := nodes[i].ApplyCompensableReissue(cut1)
+		check(t, err)
+	}
+	// Node 0 sells 18 ordinary units AND 6 contingent units on behalf of dead node 4.
+	check(t, nodes[0].Consume(501, 18))
+	check(t, nodes[0].ConsumeContingent(4, 601, 6))
+	z0, err := nodes[0].Seal(2)
+	check(t, err)
+	check(t, nodes[0].Close())
+
+	if !slices.Equal(z0.Sales, []Sale{{501, 18}}) {
+		t.Fatalf("Seal leaked contingent sales into ZombieReport.Sales: %+v", z0.Sales)
+	}
+	l0, err := AuditWAL(cfg[0].Dir, 0, n, 20)
+	check(t, err)
+	if !slices.Equal(l0.Sales, []Sale{{501, 18}}) || !slices.Equal(l0.ContingentSales[4], []Sale{{601, 6}}) {
+		t.Fatalf("WAL sales isolation mismatch: Sales=%v ContingentSales=%v", l0.Sales, l0.ContingentSales)
+	}
+
+	// Now survivors {1, 2, 3} (3/5 majority) write off node 0 (MaxRemainingAtDead=20) and reconcile z0.
+	var proofs2 []FreezeProof
+	for _, i := range []int{1, 2, 3} {
+		fp, err := nodes[i].FreezeDeadPeer(0)
+		check(t, err)
+		proofs2 = append(proofs2, fp)
+	}
+	cut2, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: n, Dead: 0, Recipient: 1, Generation: 2, Initial: 20,
+		Checkpoint: 10, Amount: 4, Proofs: proofs2, Compensable: true,
+	})
+	check(t, err)
+	for _, i := range []int{3, 2, 1} {
+		_, err = nodes[i].ApplyCompensableReissue(cut2)
+		check(t, err)
+	}
+	check(t, nodes[1].ConsumeContingent(0, 701, 3))
+	book, err := nodes[1].ReconcileZombie(z0)
+	check(t, err)
+	if book.FinalConsumed != 18 || book.ZombieOverlap != 1 || !slices.Equal(book.Compensation, []CompensationContract{{501, 1}}) {
+		t.Fatalf("unexpected cascading reconciliation: %+v", book)
+	}
+}
+
+// Regression test for RT10: when a rebooted survivor (Epoch > 1, Healing[dead]==true)
+// calls FreezeDeadPeer(dead), Healing[dead] must clear immediately rather than
+// staying stuck true forever on the retired edge.
+func TestFreezeClearsHealingOnRebootedSurvivor(t *testing.T) {
+	root := scratch(t)
+	var cfg [3]Config
+	var nodes [3]*Node
+	for i := range nodes {
+		cfg[i] = woConfig(i, 3, root)
+		nodes[i] = start(t, cfg[i])
+	}
+	in, err := nodes[2].Transfer(0, 4)
+	check(t, err)
+	_, err = nodes[0].Receive(in)
+	check(t, err)
+	// Node 0 reboots into epoch 2 while node 2 is permanently dead.
+	check(t, nodes[2].Close())
+	check(t, nodes[0].Close())
+	nodes[0] = reopen(t, cfg[0])
+
+	sBefore := state(t, nodes[0])
+	if !sBefore.Healing[1] || !sBefore.Healing[2] {
+		t.Fatalf("expected rebooted survivor to start healing peers 1 and 2, got %v", sBefore.Healing)
+	}
+
+	fp0, err := nodes[0].FreezeDeadPeer(2)
+	check(t, err)
+	fp1, err := nodes[1].FreezeDeadPeer(2)
+	check(t, err)
+
+	sAfter := state(t, nodes[0])
+	if sAfter.Healing[2] {
+		t.Fatalf("RT10: FreezeDeadPeer left Healing[2] stuck true: %+v", sAfter)
+	}
+	if !sAfter.Frozen[2] || !sAfter.Healing[1] {
+		t.Fatalf("unexpected post-freeze state: frozen=%v healing=%v", sAfter.Frozen, sAfter.Healing)
+	}
+
+	// Reboot node 0 again before applying the cut: Healing[2] stays false.
+	check(t, nodes[0].Close())
+	nodes[0] = reopen(t, cfg[0])
+	if sRe := state(t, nodes[0]); sRe.Healing[2] || !sRe.Frozen[2] {
+		t.Fatalf("post-restart freeze state mismatch: frozen=%v healing=%v", sRe.Frozen, sRe.Healing)
+	}
+
+	cut, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: 3, Dead: 2, Recipient: 0, Generation: 1, Initial: 20,
+		Checkpoint: 0, Amount: 0, Proofs: []FreezeProof{fp0, fp1},
+	})
+	check(t, err)
+	for _, i := range []int{0, 1} {
+		_, err := nodes[i].ApplyFencedWriteOff(cut)
+		check(t, err)
+	}
+	if sFinal := state(t, nodes[0]); sFinal.Healing[2] {
+		t.Fatalf("Healing[2] became true after write-off: %+v", sFinal)
+	}
+}
+
+// Strict majority quorum (2 * len(Survivors) > N) rejects minority write-offs
+// and rejects padding Survivors with already-retired peers after cascading loss.
+func TestMajorityWriteOffRejectsMinorityAndRetiredPadding(t *testing.T) {
+	root := scratch(t)
+	var cfg [3]Config
+	var nodes [3]*Node
+	for i := range nodes {
+		cfg[i] = woConfig(i, 3, root)
+		nodes[i] = start(t, cfg[i])
+	}
+	check(t, nodes[2].Close())
+
+	fp0, err := nodes[0].FreezeDeadPeer(2)
+	check(t, err)
+	fp1, err := nodes[1].FreezeDeadPeer(2)
+	check(t, err)
+
+	// Minority plan (1/3) must be rejected by PlanWriteOff.
+	if _, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: 3, Dead: 2, Recipient: 0, Generation: 1, Initial: 20,
+		Checkpoint: 0, Amount: 0, Proofs: []FreezeProof{fp0},
+	}); !errors.Is(err, ErrContract) {
+		t.Fatal("PlanWriteOff accepted minority 1/3 quorum")
+	}
+
+	// Recipient outside Survivors must be rejected.
+	badRecip := FenceTombstone{
+		ClusterID: woCluster, Dead: 2, Recipient: 0, Generation: 1, Initial: 20,
+		Survivors: []int{1, 1}, ToDead: make([]int64, 3), FromDead: make([]int64, 3),
+	}
+	if _, err := nodes[1].ApplyFencedWriteOff(badRecip); !errors.Is(err, ErrContract) {
+		t.Fatal("duplicate / non-member recipient cut accepted")
+	}
+
+	// Complete first majority cut (2/3) for node 2.
+	cut1, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: 3, Dead: 2, Recipient: 0, Generation: 1, Initial: 20,
+		Checkpoint: 0, Amount: 0, Proofs: []FreezeProof{fp0, fp1},
+	})
+	check(t, err)
+	for _, i := range []int{0, 1} {
+		_, err := nodes[i].ApplyFencedWriteOff(cut1)
+		check(t, err)
+	}
+
+	// Now node 0 also dies: only node 1 survives (1/3 = minority).
+	check(t, nodes[0].Close())
+	fp1Dead0, err := nodes[1].FreezeDeadPeer(0)
+	check(t, err)
+	if _, err := PlanWriteOff(WriteOffPlan{
+		ClusterID: woCluster, N: 3, Dead: 0, Recipient: 1, Generation: 2, Initial: 20,
+		Checkpoint: 0, Amount: 0, Proofs: []FreezeProof{fp1Dead0},
+	}); !errors.Is(err, ErrContract) {
+		t.Fatal("cascading minority 1/3 cut accepted by PlanWriteOff")
+	}
+	// Attempting to pad Survivors with already-retired node 2 must be rejected on node 1.
+	padded := FenceTombstone{
+		ClusterID: woCluster, Dead: 0, Recipient: 1, Generation: 2, Initial: 20,
+		Survivors: []int{1, 2}, ToDead: make([]int64, 3), FromDead: make([]int64, 3),
+	}
+	if _, err := nodes[1].ApplyFencedWriteOff(padded); !errors.Is(err, ErrContract) {
+		t.Fatal("minority survivor padded quorum with already-retired node 2")
+	}
 }

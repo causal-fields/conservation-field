@@ -22,7 +22,12 @@ CENTRAL, STATIC, SCALAR, VECTOR = METHODS = (
 
 
 def assign_seats_interval_graph(orders, C):
-    """Map order ID to seat. A new seat opens only at a new maximum clique."""
+    """Assign check-in/boarding-time zero-switch seats via interval-graph coloring.
+
+    Per-leg capacity conservation guarantees a conflict-free, zero-switch seat
+    assignment at check-in/boarding time (interval graphs are perfect); it does
+    not lock immutable physical seat numbers at booking time.
+    """
     busy, free, seats = [], [], {}
     opened = 0
     for oid, l, r in sorted(orders, key=lambda x: (x[1], x[2], x[0])):
@@ -218,14 +223,22 @@ class Auditor:
         self.checks = 0
         self.progress = [0] * len(nodes)
         self.last_grant = {}
-        self.turns = self.pingpong = self.nway_turns = self.nway_pingpong = 0
+        self.turns = self.pingpong = self.nway_turns = self.nway_pingpong = self.cycle_pingpong = 0
+        self.coupled_graph = [{} for _ in range(self.K)]
         self.seat_switches = self.seat_conflicts = self.seat_cells = 0
+
+    def _clear_progress_node(self, i):
+        for g in self.coupled_graph:
+            g.pop(i, None)
+            for dsts in g.values():
+                dsts.discard(i)
 
     def confirmed(self, i, order):
         oid, qty = order
         assert oid not in self.orders and self.nodes[i].wal[-1][:3] == ('order', oid, qty)
         self.orders[oid] = (i, qty)
         self.progress[i] += 1
+        self._clear_progress_node(i)
         for k, v in enumerate(qty):
             self.sales[i][k] += v
             self.total[k] += v
@@ -237,6 +250,7 @@ class Auditor:
         assert i == owner and oid not in self.released
         self.released.add(oid)
         self.progress[i] += 1
+        self._clear_progress_node(i)
         for k, v in enumerate(qty):
             self.refunds[i][k] += v
             self.total[k] -= v
@@ -259,6 +273,33 @@ class Auditor:
                     self.nway_turns += 1
                     self.nway_pingpong += int(changes == prior)
             self.last_grant[pair] = (i, changes)
+            # Detect >= 3-node directed zero-progress coupled transfer cycles.
+            cycle_found = False
+            for k, v in enumerate(delta):
+                if not v:
+                    continue
+                g = self.coupled_graph[k]
+                seen = {j}
+                frontier = [(dst, 1) for dst in g.get(j, ()) if dst != i]
+                for nxt, _ in frontier:
+                    seen.add(nxt)
+                idx = 0
+                while idx < len(frontier):
+                    cur, dist = frontier[idx]
+                    idx += 1
+                    for nxt in g.get(cur, ()):
+                        if nxt == i and dist >= 1:
+                            cycle_found = True
+                            break
+                        if nxt not in seen:
+                            seen.add(nxt)
+                            frontier.append((nxt, dist + 1))
+                    if cycle_found:
+                        break
+                g.setdefault(i, set()).add(j)
+            if cycle_found:
+                self.cycle_pingpong += 1
+                self.nway_pingpong += 1
         self.transfers.append((i, j, delta, coupled))
         for k, v in enumerate(delta):
             self.sent[i][j][k] += v
@@ -324,12 +365,17 @@ class Auditor:
         if self.rail:
             orders = []
             for oid, qty in active:
-                l, r = qty.index(1), self.K - qty[::-1].index(1)
-                assert qty == interval(self.K, l, r)
-                orders.append((oid, l, r))
+                nz = [k for k, v in enumerate(qty) if v]
+                assert nz, 'empty active order'
+                l, r = nz[0], nz[-1] + 1
+                seats_needed = qty[l]
+                assert seats_needed >= 1 and qty == tuple(
+                    seats_needed if l <= k < r else 0 for k in range(self.K))
+                for p in range(seats_needed):
+                    orders.append(((oid, p), l, r))
             seats = assign_seats_interval_graph(orders, self.capacity[0])
             assert verify_seats(orders, seats, self.capacity[0], self.K) == self.total
-            legs = {(oid, k): seats[oid] for oid, l, r in orders for k in range(l, r)}
+            legs = {(tid, k): seats[tid] for tid, l, r in orders for k in range(l, r)}
             switches, conflicts, cells = seat_audit(orders, legs, self.capacity[0], self.K)
             assert switches == conflicts == 0 and cells == sum(self.total)
             self.seat_switches += switches
@@ -422,6 +468,10 @@ class Field:
         self.lanes = [Lane(self.n, self.steps) for _ in range(self.K)] if self.active else []
         self.reports = [{} for _ in initial]
         self.anchor = [{} for _ in initial]
+        self.claim_step = [{} for _ in initial]
+        self.coupled_in = [set() for _ in initial]
+        self.last_own_step = [-1] * self.n
+        self.echoed_step = [[-1] * self.n for _ in initial]
         self.last_pulse = [-1] * self.n
         self.cuts = self.stalls = self.last = self.nway = 0
 
@@ -429,14 +479,18 @@ class Field:
         node = self.nodes[i]
         oid, qty = order
         node.attempts += 1
-        for k, v in enumerate(qty):
-            node.demand[k] += v
-            if self.active:
-                self.lanes[k].req_cnt[i] += v
         ok = fits(node.a, qty)
+        # Keep advertising misses while gossip catches up. Only a bundle the
+        # visible pool can supply should exert pressure on individual lanes.
+        if not self.vector or ok or fits(self.pool(i), qty):
+            for k, v in enumerate(qty):
+                node.demand[k] += v
+                if self.active:
+                    self.lanes[k].req_cnt[i] += v
         if ok:
             node.debit('order', oid, qty)
             node.pressure.pop(qty, None)
+            self.coupled_in[i].clear()
             self.audit.confirmed(i, order)
         elif self.vector:
             node.pressure[qty] = node.attempts
@@ -452,6 +506,7 @@ class Field:
     def release_order(self, i, oid):
         if not self.nodes[i].release_order(oid):
             return False
+        self.coupled_in[i].clear()
         self.audit.released_ack(i, oid)
         x = self.nodes[i]
         qty = x.wal[-1][2]
@@ -473,8 +528,15 @@ class Field:
 
     def reachable(self, i, j):
         edge = self.lanes[0].edges[i][j]
-        return (j not in self.nodes[i].healing and not self.reports[i][j]['h']
-                and self.steps[i] - edge.last_seen <= max(self.n, 2 * GAP, edge.limit()))
+        if j in self.nodes[i].healing or self.reports[i][j]['h']:
+            return False
+        if (edge.retry_window or (edge.probe and edge.expired(self.steps[i], self.n))) and edge.last_seen < edge.open_step:
+            return False
+        return self.steps[i] - edge.last_seen <= max(self.n, 2 * GAP, edge.limit())
+
+    def pool(self, i):
+        rows = [m['a'] for j, m in self.reports[i].items() if self.reachable(i, j)]
+        return [max(0, a) + sum(row[k] for row in rows) for k, a in enumerate(self.nodes[i].a)]
 
     def emit(self, i, j, tag='ST', probe=False, ack=0):
         x = self.nodes[i]
@@ -495,17 +557,28 @@ class Field:
                           if peer < j and self.reachable(i, peer)]
                 if before:
                     m['u'] = tuple(map(sum, zip(*before)))
-        if ack:
-            m['aq'] = ack
+        aq = ack or (self.lanes[0].edges[i][j].peer_probe if self.active else 0)
+        if aq:
+            m['aq'] = aq
         if probe:
             # Unique even probe identifiers request an immediate ranging echo.
             z = x.epoch + x.seq
             m['p'] = z * (z + 1) + 2 * x.epoch
+            step = self.steps[i]
             for k, lane in enumerate(self.lanes):
                 e = lane.edges[i][j]
+                if e.probe and e.expired(step, self.n):
+                    if e.retry_window:
+                        e.ranged = False
+                        e.retry_window = 2 * math.ceil(e.probe_window(self.n))
+                    else:
+                        e.retry_window = math.ceil(e.probe_window(self.n))
                 e.started = x.seq
-                e.probe, e.open_ci, e.open_step = m['p'], x.demand[k], self.steps[i]
-                e.last_probe, e.open_after_credit = self.steps[i], e.hold
+                e.probe, e.open_ci, e.open_step = m['p'], x.demand[k], step
+                e.last_probe, e.open_after_credit = step, e.hold
+                e.open_probes[m['p']] = (x.demand[k], step, e.hold)
+                if len(e.open_probes) > base['MAX_OPEN_PROBES']:
+                    del e.open_probes[next(iter(e.open_probes))]
                 e.serial += 1
         self.emit_packet(i, j, m)
 
@@ -520,17 +593,28 @@ class Field:
         x.recv[j] = new
         if self.vector and m['g'] > x.accepted[j]:
             x.accepted[j] = m['g']
+            self.coupled_in[i].add(j)
             free = [a - b for a, b in zip(x.a, x.reserved)]
             after = [a + v - w for a, v, w in zip(free, new, old)]
+            completed = False
             for qty in sorted(x.pressure, key=x.pressure.get, reverse=True):
                 if not fits(free, qty) and fits(after, qty):
                     self.reserve(i, j, qty)
+                    completed = True
                     break
+            if not completed and self.n > 2:
+                delta_in = [v - w for v, w in zip(new, old)]
+                for qty in sorted(x.pressure, key=x.pressure.get, reverse=True):
+                    if any(delta_in[k] and free[k] < qty[k] for k in range(self.K)):
+                        part = tuple(min(qty[k], max(0, after[k])) for k in range(self.K))
+                        if any(part):
+                            self.reserve(i, j, part)
+                        break
         for k, v in enumerate(new):
             if v > old[k]:
                 x.a[k] += v - old[k]
                 edge = self.lanes[k].edges[i][j]
-                edge.hold, edge.open_after_credit = True, False
+                edge.mark_credit()
         self.audit.received(i, j, m['s'], old)
         return True
 
@@ -539,13 +623,15 @@ class Field:
         key, step = (m['e'], m['q']), self.steps[i]
         first = self.lanes[0].edges[i][j]
         fresh = key > first.key
-        matched = m.get('aq') == first.probe and m['e'] >= first.key[0]
+        matched_first = first.match_probe(m.get('aq')) if m['e'] >= first.key[0] else None
+        matched = matched_first is not None
         x = self.nodes[i]
         if fresh:
             self.reports[i][j] = m
         if matched:
             x.healing.discard(j)
             if self.vector:
+                self.echoed_step[i][j] = max(self.echoed_step[i][j], matched_first[2])
                 # A matched probe opened after the booking ends only the hold
                 # booked against this peer, plus the local returned-bundle hold.
                 for slot in (j, i):
@@ -554,12 +640,19 @@ class Field:
                 self.anchor[i].setdefault(j, Cut()).observe(i, j, x.attempts, m['d'])
         for k, lane in enumerate(self.lanes):
             e = lane.edges[i][j]
+            em = e.match_probe(m.get('aq')) if matched else None
             if fresh:
+                was_stale = e.last_seen >= 0 and step - e.last_seen > max(self.n, 2 * GAP, e.limit())
                 if m['e'] != e.key[0]:
+                    e.new_incarnation(m.get('aq'), clear_open=(e.key[0] >= 0 or m['e'] > 0))
                     e.anchored = False
                     e.u_bar = e.v_bar = e.cycle_bar = 0.
-                elif step - e.last_seen > max(self.n, 2 * GAP, e.limit()):
+                elif was_stale:
                     e.anchored = False
+                    if e.retry_window and not em:
+                        e.probe = 0
+                        e.last_probe = -1
+                        e.retry_window = 0
                 if m['r'][k] == x.sent[j][k]:
                     e.unacked_step = -1
                 elif m['r'][k] > e.rep_r or e.unacked_step < 0:
@@ -569,10 +662,13 @@ class Field:
                 if m['t'] == 'PL':
                     e.pulse = step
             if matched:
-                lane.close_probe(i, e)
+                lane.close_probe(i, e, em)
                 self.cuts += int(e.anchored)
             if matched or (fresh and m['t'] == 'PL'):
                 lane.observe_cut(i, e, m['c'][k], matched, fresh and m['t'] == 'PL')
+        p = m.get('p', 0)
+        if self.active and m['e'] == first.key[0] and p > first.peer_probe:
+            first.peer_probe = p
         if 'p' in m or advanced or (fresh and (m['t'] == 'PL' or m['r'] != x.sent[j])):
             self.emit(i, j, ack=m.get('p', 0))
 
@@ -588,6 +684,10 @@ class Field:
             return
         self.reports[i].clear()
         self.anchor[i].clear()
+        self.claim_step[i].clear()
+        self.coupled_in[i].clear()
+        self.last_own_step[i] = -1
+        self.echoed_step[i] = [-1] * self.n
         self.steps[i], self.last_pulse[i] = 0, -1
         for lane in self.lanes:
             lane.edges[i] = [Edge() for _ in self.nodes]
@@ -611,7 +711,7 @@ class Field:
     def multileg(self, i, j, qty):
         """True when no single holder complements j's bundle, yet the holders
         visible to i cover it together. Pairwise coupling handles the rest."""
-        views = {c: m['a'] for c, m in self.reports[i].items()}
+        views = {c: m['a'] for c, m in self.reports[i].items() if self.reachable(i, c)}
         views[i] = tuple(max(0, v) for v in self.nodes[i].a)
         target = views[j]
         if fits(target, qty):
@@ -630,26 +730,57 @@ class Field:
             return 0
         return max(0, max(2, math.ceil(2.2 * e.nu_peer() + 1)) - flight - plan[j][k])
 
+    def third_party_confirmed(self, i, j, qty, verify):
+        # Pairwise-coverable bundles need no third-party stock confirmation.
+        own = [max(0, v) for v in self.nodes[i].a]
+        peer = self.reports[i][j]['a']
+        if fits([a + b for a, b in zip(own, peer)], qty):
+            return True
+        step = self.steps[i]
+        cstep = self.claim_step[i].setdefault((j, qty), step)
+        confirmed = [a + b for a, b in zip(own, peer)]
+        missing_peers = []
+        for c, rep in self.reports[i].items():
+            if c == j or not self.reachable(i, c):
+                continue
+            if not any(rep['a'][k] and confirmed[k] < qty[k] for k in range(self.K)):
+                continue
+            edge = self.lanes[0].edges[i][c]
+            fresh_limit = max(2 * GAP, math.ceil(3 * edge.w_bar))
+            if edge.last_echo >= cstep and step - edge.last_echo <= fresh_limit:
+                for k in range(self.K):
+                    confirmed[k] += rep['a'][k]
+            else:
+                missing_peers.append(c)
+        if fits(confirmed, qty):
+            return True
+        verify.update(missing_peers)
+        return False
+
     def couple(self, i, plan):
         """Unblock rejected vectors with stranded stock.
 
         Pairwise: both sides are short, jointly sufficient and outside the
         ordinary bulk regime, and both endpoints agree on the recipient.
-        N-way: order feasible claims by (rank, id). A donor with no feasible
-        competing claim can contribute even to a lower-ranked peer. Grants
-        share a per-leg deficit budget at the receiver's reported cut.
+        N-way (n > 2): order feasible claims by strict total causal rank
+        (attempts.bit_length(), node_id), protect locally feasible waiting
+        bundles, verify third-party cached stock with a fresh echo before
+        donating, and converge missing legs onto the global winner.
         Preserve scalar proposals on unrelated edges and resources.
         """
         x, step = self.nodes[i], self.steps[i]
-        coupled = {}
+        coupled, verify = {}, set()
         free = [a - b - sum(row[k] for row in plan) for k, (a, b) in enumerate(zip(x.a, x.reserved))]
         reports = self.reports[i]
-        pool = [max(0, a) + sum(m['a'][k] for m in reports.values()) for k, a in enumerate(x.a)]
-        own = [q for q in x.pressure if not fits(x.a, q) and fits(pool, q)]
+        pool = self.pool(i)
+        feasible = [q for q in x.pressure if fits(pool, q)]
+        own = [q for q in feasible if not fits(x.a, q)]
+        if own:
+            self.last_own_step[i] = step
         mine = self.rank(x.attempts, i) if own else (0, i)
-        # Larger monotone rank wins. Arrival order is not a tie breaker.
-        for j in sorted(reports, key=lambda peer: self.rank(reports[peer]['d'], peer), reverse=True):
-            m = reports[j]
+        peer_info = {}
+        active_claims = set()
+        for j, m in reports.items():
             cut = self.anchor[i].get(j)
             if not cut or not self.reachable(i, j):
                 continue
@@ -657,6 +788,47 @@ class Field:
             blocked = {b[z:z+self.K]: b[z+self.K] for z in range(0, len(b), width)}
             remote = {q: seen for q, seen in blocked.items() if fits(pool, q)}
             theirs = self.rank(m['d'], j) if remote else (0, j)
+            peer_info[j] = (m, cut, blocked, remote, theirs)
+            for q in remote:
+                active_claims.add((j, q))
+        for key in list(self.claim_step[i]):
+            if key not in active_claims:
+                del self.claim_step[i][key]
+        top_rank = mine
+        top_peer = None
+        for j, (m, cut, blocked, remote, theirs) in peer_info.items():
+            if remote and theirs > top_rank:
+                top_rank = theirs
+                top_peer = j
+        # Keep legs needed by any locally-feasible waiting bundle out of N-way donations.
+        if self.n > 2:
+            keep_local = [0] * self.K
+            for q in feasible:
+                if fits(x.a, q):
+                    for k, v in enumerate(q):
+                        keep_local[k] = max(keep_local[k], v)
+            if any(keep_local):
+                for k, v in enumerate(keep_local):
+                    if v:
+                        free[k] = min(free[k], max(0, x.a[k] - max(x.reserved[k], v) - sum(row[k] for row in plan)))
+            # If a single peer holds the unique global causal rank, prevent scalar
+            # proposals to lower-ranked peers from starving the winner's needed legs.
+            if top_peer is not None:
+                tm, _, _, tremote, _ = peer_info[top_peer]
+                top_qty = max(tremote, key=tremote.get)
+                for k, v in enumerate(top_qty):
+                    deficit_k = max(0, v - tm['a'][k])
+                    if not deficit_k or free[k] >= deficit_k:
+                        continue
+                    for other in peer_info:
+                        if other == top_peer or not plan[other][k]:
+                            continue
+                        take = min(plan[other][k], deficit_k - free[k])
+                        plan[other][k] -= take
+                        free[k] += take
+        # Larger monotone rank wins. Arrival order is not a tie breaker.
+        for j in sorted(peer_info, key=lambda peer: peer_info[peer][4], reverse=True):
+            m, cut, blocked, remote, theirs = peer_info[j]
             earlier = m.get('u', (0,) * self.K)
             # Apply the same deficit budget to competing scalar proposals.
             # Leave independent traffic and subsequent successful orders alone.
@@ -673,11 +845,11 @@ class Field:
                         continue
                     plan[j][k] = min(amount, limit)
                     free[k] += amount - plan[j][k]
-            # A multi-leg sink keeps its partial legs out of scalar flow toward
-            # peers with a smaller key while the remaining legs travel.
+            # A multi-leg sink (or the global causal-rank winner for n > 2) keeps
+            # its partial legs out of scalar flow toward lower-ranked peers.
             if mine > theirs:
                 for qty in own:
-                    if not self.multileg(i, i, qty):
+                    if not ((self.n > 2 and mine == top_rank) or self.multileg(i, i, qty)):
                         continue
                     for k, v in enumerate(qty):
                         keep = max(0, plan[j][k] - max(0, x.a[k] - v)) if v else 0
@@ -687,9 +859,11 @@ class Field:
             # the other as recipient. Once the local vote survived a further
             # matched cut, the monotone (rank, id) key picks one recipient.
             defer = cut.vote == j + 1 and m['w'] == i + 1 and cut.steady > 0
+            mono_mine, mono_theirs = self.rank(x.attempts, i), self.rank(m['d'], j)
             # Once both sides agree, keep the receiver's complementary units
             # out of counterflow while the missing pieces are travelling.
-            if cut.vote == m['w'] == i + 1 or (defer and mine > theirs):
+            if (self.n == 2 or mine >= top_rank) and (
+                    cut.vote == m['w'] == i + 1 or (defer and mono_mine > mono_theirs)):
                 for qty in own:
                     if not self.complementary(x.a, m['a'], qty):
                         continue
@@ -697,8 +871,11 @@ class Field:
                         keep = max(0, plan[j][k] - max(0, x.a[k] - v))
                         plan[j][k] -= keep
                         free[k] += keep
+            if self.n > 2 and (j in self.coupled_in[i] or any(x.held[j])):
+                continue
             paired = False
-            if cut.vote == j + 1 and (m['w'] == j + 1 or (defer and theirs > mine)):
+            if (self.n == 2 or theirs >= top_rank) and (
+                    cut.vote == j + 1 and (m['w'] == j + 1 or (defer and mono_theirs > mono_mine))):
                 for qty in sorted(remote, key=remote.get, reverse=True):
                     if not self.complementary(x.a, m['a'], qty):
                         continue
@@ -715,22 +892,42 @@ class Field:
                                 coupled[j, k] = 1
                         paired = True
                         break
-            if paired:
+            if paired or not remote:
                 continue
+            if j in self.coupled_in[i] or any(x.held[j]):
+                continue
+            if self.n > 2 and not own and self.last_own_step[i] >= 0 and self.echoed_step[i][j] <= self.last_own_step[i]:
+                verify.add(j)
+                continue
+            top_deficit = None
+            if self.n > 2 and top_peer is not None and j != top_peer:
+                tm, _, _, tremote, _ = peer_info[top_peer]
+                top_qty = max(tremote, key=tremote.get)
+                top_deficit = [max(0, v - a) for v, a in zip(top_qty, tm['a'])]
             for qty in sorted(remote, key=remote.get, reverse=True):
                 gateway = not any(a and v for a, v in zip(m['a'], qty))
+                rank_winner = self.n > 2 and theirs == top_rank and theirs > mine and not fits(m['a'], qty)
                 # A gateway must not pull an assembled ticket away from a
                 # waiting buyer. Ordinary scalar flow still serves excess.
-                if gateway and (qty in x.pressure or (x.attempts and not x.pressure and cut.vote == i + 1)):
+                if gateway and not rank_winner and (
+                        qty in x.pressure or (x.attempts and not x.pressure and cut.vote == i + 1)):
                     continue
-                if not (self.multileg(i, j, qty) or (gateway and sum(bool(v) for v in qty) > 1)
+                # A partial holder can also finish from a single complete donor
+                # when no feasible local buyer is waiting for those resources.
+                uncontested = not gateway and not feasible and fits(x.a, qty)
+                if not (rank_winner or uncontested or self.multileg(i, j, qty)
+                        or (gateway and sum(bool(v) for v in qty) > 1)
                         or (x.pressure and not own and self.complementary(x.a, m['a'], qty))):
+                    continue
+                if not self.third_party_confirmed(i, j, qty, verify):
                     continue
                 legs = 0
                 for k, v in enumerate(qty):
                     if not v or free[k] <= 0 or m['a'][k] >= v:
                         continue
                     if theirs < mine and any(q[k] for q in own):
+                        continue
+                    if top_deficit is not None and top_deficit[k] > 0:
                         continue
                     want = v - m['a'][k] - earlier[k] - (x.sent[j][k] - m['r'][k]) - plan[j][k]
                     give = min(want, free[k])
@@ -744,7 +941,7 @@ class Field:
                 if legs:
                     self.nway += legs
                     break
-        return coupled
+        return coupled, verify
 
     def wake(self, i, drain):
         self.steps[i] += 1
@@ -755,7 +952,7 @@ class Field:
                     x.held[slot] = [0] * self.K
                     x.hold_until[slot] = 0
         plan = [[0] * self.K for _ in self.nodes]
-        coupled_legs = {}
+        coupled_legs, verify = {}, set()
         if not drain and any(v > 0 for v in x.a):
             for k, lane in enumerate(self.lanes):
                 if x.a[k] <= 0:
@@ -765,12 +962,12 @@ class Field:
                     continue
                 lane.propose(i, x, k, plan)
             if self.vector:
-                coupled_legs = self.couple(i, plan)
+                coupled_legs, verify = self.couple(i, plan)
         for j, row in enumerate(plan):
             if i == j:
                 continue
             e = self.lanes[0].edges[i][j]
-            probe = e.due(step, self.n) and (not e.probe or e.expired(step, self.n))
+            probe = (e.due(step, self.n) or j in verify) and (not e.probe or e.expired(step, self.n))
             # Recovery ST replays existing debits. A healing peer cannot be a
             # target for a fresh grant on that edge until it closes a probe.
             if j in x.healing or (j in self.reports[i] and self.reports[i][j]['h']):
@@ -811,6 +1008,7 @@ class Case:
     crash: bool = False
     shift: bool = False
     refunds: bool = False
+    balanced: bool = False
 
     @property
     def rail(self):
@@ -830,7 +1028,8 @@ CASES = (
     Case('V5_crash_reboot', 4, 6, 96, 110, 240, crash=True),
     Case('V6_micro_last_seat', 3, 4, 4, 50, 60, micro=True),
     Case('V7_refund_recirculation', 2, 6, 12, 120, 268, refunds=True),
-    Case('V8_hetero_resource_bom', 2, 4, (8, 16, 3, 8), 200, 400, refunds=True),
+    Case('V8a_mismatch_recovery', 2, 4, (8, 16, 3, 8), 200, 400, refunds=True),
+    Case('V8b_balanced_layout', 2, 4, (8, 16, 3, 8), 200, 400, refunds=True, balanced=True),
     Case('V9_nway_3leg_starvation', 3, 3, 1, 60, 36, nway=True),
     Case('V9b_nway_4leg_starvation', 4, 4, 1, 80, 48, nway=True),
 )
@@ -840,6 +1039,8 @@ SEEDS = range(1, 11)
 def distribute(sc, method):
     if method == CENTRAL:
         return [list(sc.capacity)] + [[0] * sc.K for _ in range(sc.n - 1)]
+    if sc.balanced:
+        return [[v // 2 for v in sc.capacity], [v - v // 2 for v in sc.capacity]]
     if not sc.rail:
         cpu, ram, gpu, nvme = sc.capacity
         return [[cpu, ram, 0, nvme // 2], [0, 0, gpu, nvme - nvme // 2]]
@@ -976,7 +1177,9 @@ class Simulation:
             self.down_reject += 1
             ok = False
         elif self.method == CENTRAL:
-            ok = (not part or i == 0) and self.field.request(0, order)
+            # Isolated minority leader cannot commit without a majority quorum.
+            quorum = not part or 1 >= self.sc.n // 2 + 1
+            ok = quorum and 0 not in self.down and self.field.request(0, order)
         else:
             ok = self.field.request(i, order)
         self.part_ok += int(ok and part)
@@ -1112,6 +1315,7 @@ class Simulation:
                     moves=len(self.audit.transfers), coupled=self.coupled, reverse=self.reversals,
                     bundle_reverse=self.bundle_reversals,
                     nway=self.nway, nway_turns=self.audit.nway_turns, nway_pingpong=self.audit.nway_pingpong,
+                    cycle_pingpong=self.audit.cycle_pingpong,
                     rank_bits=sum(x.attempts.bit_length() for x in self.field.nodes),
                     dups=self.duplicates, drops=self.drops,
                     seat_switches=self.audit.seat_switches, seat_conflicts=self.audit.seat_conflicts,
@@ -1160,8 +1364,15 @@ def test_seats():
     try:
         assign_seats_interval_graph(orders, 1)
     except ValueError:
-        return
-    raise AssertionError('uncolorable clique accepted')
+        pass
+    else:
+        raise AssertionError('uncolorable clique accepted')
+    # Multi-seat party orders (qty > 1) expand to one boarding-time seat per passenger.
+    sc = Case('party seats', 2, 3, 3, 20, 2)
+    sim = Simulation(sc, VECTOR, 1, initial=((3, 3, 3), (0, 0, 0)))
+    sim.run([(1, 0, (2, 2, 0), None), (2, 0, (1, 1, 1), None)])
+    assert len(sim.acks) == 2 and sim.audit.seat_switches == 0 and sim.audit.seat_conflicts == 0
+    assert sim.audit.seat_cells == 7
 
 
 def test_partial_healing():
@@ -1224,6 +1435,26 @@ def test_competing_bundles():
           f'oversells=0 leaks=0 seat_switches=0 wire_audited={packets}/{packets}')
 
 
+def test_infeasible_competitor():
+    # Three valid sales leave (1,1,0) and (0,1,0) before the first wake.
+    sc = Case('infeasible competitor', 2, 3, 2, 1000, 2003)
+    feasible = (1, 1, 0)
+    requests = [(0, 0, (0, 0, 1), None), (0, 1, (0, 0, 1), None), (0, 1, (1, 0, 0), None)]
+    for t in range(sc.duration):
+        requests.extend([(t + .5, 0, (1, 1, 1), None), (t + .5, 1, feasible, None)])
+    moves = misses = 0
+    for seed in SEEDS:
+        sim = Simulation(sc, VECTOR, seed)
+        sim.run(requests)
+        assert len(sim.acks) == 4 and {0, 1, 2} <= sim.acks.keys()
+        assert sim.acks[max(sim.acks)] == (1, feasible) and sim.audit.transfers
+        assert sim.field.nodes[0].demand == [0, 0, 1]
+        moves += len(sim.audit.transfers)
+        misses += sim.false
+    print(f'PASS two-node (1,1,1) vs (1,1,0) fulfilled={len(SEEDS)}/{len(SEEDS)} '
+          f'transfers={moves} false={misses}/{sc.duration * len(SEEDS)} oversells=0 leaks=0')
+
+
 def test_grant_budget():
     sc = Case('two donors', 3, 2, 2, 80, 1)
     for seed in SEEDS:
@@ -1270,7 +1501,9 @@ def test_replay(sc, seed):
     source = Simulation(sc, VECTOR, seed, record=True)
     source.run(workload(sc, seed))
     assert bool(source.releases) == sc.refunds
-    assert source.coupled and source.duplicates and source.drops
+    assert source.duplicates and source.drops
+    if not sc.balanced:
+        assert source.coupled
     expected = snapshot(source)
     schedules = []
     for rates in ([1.] * sc.n, [2.5, .4] + [1.] * (sc.n - 2)):
@@ -1361,10 +1594,20 @@ def negative_controls():
                 caught += 1
         assert caught == len(SEEDS)
         print(f'PASS noWAL-{mode} detected={caught}/{len(SEEDS)} missed=0 audited_packets={packets}')
+    # Verify >= 3-node directed zero-progress coupled cycle detection.
+    nodes = [Node(row, 3) for row in ((1, 0), (1, 0), (1, 0))]
+    aud = Auditor(nodes, (3, 0), True)
+    for src, dst in ((0, 1), (1, 2), (2, 0)):
+        nodes[src].debit('send', (dst, 2), (1, 0))
+        aud.moved(src, dst, (1, 0), 2)
+    assert aud.cycle_pingpong == 1 and aud.nway_pingpong == 1
+    print('PASS 3-node cyclic pingpong auditor detected=1/1')
 
 
 def report(sc, results):
     print(f'\n{sc.name} N={sc.n} K={sc.K} C={sc.C} requests={sc.requests * len(SEEDS)}')
+    if not sc.rail:
+        print(f'  total={sc.capacity} per_node_static_scalar_vector={distribute(sc, STATIC)}')
     print('method orders min..max released active false occupied full_left moves coupled reversals '
           'turns max_turns pingpong last stalls packets bytes checks')
     for method, rows in results.items():
@@ -1397,7 +1640,7 @@ def report(sc, results):
             diff = [v['ok'] - b['ok'] for v, b in zip(results[VECTOR], results[method])]
             print(f'  vector vs {method} orders={sum(diff):+d} wins={sum(d > 0 for d in diff)} '
                   f'ties={diff.count(0)} losses={sum(d < 0 for d in diff)}')
-            if not sc.rail:
+            if not sc.rail and not sc.balanced:
                 assert sum(diff) > 0
                 assert sum(r['false'] for r in results[VECTOR]) < sum(r['false'] for r in results[method])
 
@@ -1409,7 +1652,7 @@ def main():
     print('V2.2 scalar proposals first. Pairwise votes and ranked feasible claims use only local stock and gossip.')
     print('Donor-ID prefixes split a leg at the reported cut. Stale cuts may disagree. Only local soft holds expire.')
     print('Matched attempt deltas, lower ID ties, two contrary cuts to switch. Local wake order only, no wire time.')
-    print('CentralLock = ideal instantaneous pooled online admission at node 0, reachable clients only, RPC cost omitted.')
+    print('CentralLock = ideal instantaneous pooled online admission at node 0, requires majority quorum, RPC cost omitted.')
     print('Static and both fields share the same split, including alternating V1/V1b and V6 remainder.')
     print('V1/V1b/V6/V9 use paired bursts. Every case runs on the async network: jitter, 7% duplication,')
     print('8% extra delay, 3% loss (V5 12%). V4 isolates node 0, local schedulers 2.5x/0.4x/1x.')
@@ -1417,7 +1660,7 @@ def main():
     print('idempotent peer replay max(recv, sent). Static/central lose ingress 1 at one third of demand duration.')
     print('V9 gives node i only leg i of a full ticket (3 and 4 legs), so no pair can cover a ticket.')
     print('V7 sells out before cancellation. Per seed 2 full refunds and 4 waves of 1+2 vs 3 returned legs.')
-    print(f'V8 CPU/RAM vs GPU, NVMe split evenly. Job vectors={JOBS}, weights=1/5/3/1, durations=6..14.')
+    print(f'V8a/b share CPU/RAM/GPU/NVMe totals and workloads. Jobs={JOBS}, weights=1/5/3/1, durations=6..14.')
     print('Releases stop at workload end. Drain delivers transfers only. Orders are gross admissions, active is net.')
     print('false = rejected with pooled capacity. occupied = active seat-legs. full_left = pooled full trips left.')
     print('moves = transfer debits, coupled = moves including complementary units, reversals = all pair-lane changes.')
@@ -1431,6 +1674,7 @@ def main():
     test_partial_healing()
     print('PASS post-crash send (1,0) with balance [2,-1], full replay healed remaining debt')
     test_competing_bundles()
+    test_infeasible_competitor()
     test_grant_budget()
     print(f'PASS two donors one grant, lost-echo local hold expiry={len(SEEDS)}/{len(SEEDS)}')
     test_last_unit()
@@ -1467,7 +1711,7 @@ def main():
                         for i, j in ((0, 4), (4, 0)):
                             cut = sim.field.anchor[i][j]
                             assert cut.flips == 1 and cut.vote == 5
-                    if sc.refunds:
+                    if sc.refunds and not sc.balanced:
                         assert row['coupled'] and row['released'] and row['active']
                         if sc.rail:
                             assert row['rebooked'] == 6 and not row['full_left']
@@ -1504,6 +1748,7 @@ def main():
             assert sum(r['ok'] for r in vec) > sum(r['ok'] for r in sca)
             assert sum(r['coupled'] for r in vec)
         if sc.split:
+            assert sum(r['part_ok'] for r in results[CENTRAL]) == 0
             assert sum(r['part_ok'] for r in results[VECTOR]) > sum(r['part_ok'] for r in results[CENTRAL])
             assert sum(r['stalls'] for r in results[VECTOR]) > 0
         if sc.trap and sc.C > 1:
@@ -1511,17 +1756,18 @@ def main():
             # scalar rejections exactly; coupling only rescues stranded tails.
             assert all(v['false'] == s['false'] for v, s in zip(vec, sca) if not v['coupled'])
             assert sum(r['false'] for r in vec) <= sum(r['false'] for r in sca)
-        if not sc.rail:
+        if not sc.rail and not sc.balanced:
             assert all(sum(r['jobs'][k] for r in results[VECTOR]) > 0 for k in range(len(JOBS)))
         report(sc, results)
     print(f'\nPASS main runs={runs}/{len(CASES) * len(SEEDS) * len(METHODS)} failed=0 ledger_checks={checks} '
           f'matched_leg_cuts={cuts} wire_audited={checked}/{checked}')
-    print(f'PASS active rail coloring={colored}/{colored} assigned={assigned}/{assigned} '
+    print(f'PASS boarding-time rail interval coloring={colored}/{colored} assigned_orders={assigned}/{assigned} '
           f'seat_legs_checked={cells} seat_switches={switches} seat_conflicts={conflicts}')
     print(f'PASS weighted resource audits={runs-colored}/{runs-colored} oversells=0 negative_balances=0 mass_errors=0')
     print(f'PASS WAL_mismatches=0 residual_flight=0 leaks=0 coupled_turns={turns} coupled_pingpong=0 '
-          f'nway_turns={nway_turns} nway_pingpong=0')
-    print('Limits: simulated in-memory WAL and crash faults, no disk/CPU latency, no real-time seat selection or global FIFO.')
+          f'nway_turns={nway_turns} nway_pingpong=0 cycle_pingpong=0')
+    print('Limits: simulated in-memory WAL and crash faults, no disk/CPU latency, no global FIFO. '
+          'Interval-graph coloring proves check-in/boarding-time zero-switch seat assignment from leg-capacity conservation, not booking-time fixed seats.')
     print('Fixed-input replay does not imply identical live schedules. Scalar moves may reverse. Local votes can disagree.')
     print('A greedy central pool is no offline optimum. Results cover these workloads only, no throughput or liveness guarantee.')
 

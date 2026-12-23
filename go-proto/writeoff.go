@@ -1,25 +1,50 @@
 package field
 
 import (
-	"encoding/json"
 	"errors"
 	"math"
 	"slices"
 )
 
-// A cut is accepted only with an M-of-N witness quorum under the node's own
-// policy, bound to one ClusterID. It attests the frozen survivor edges
-// (including gateways), the units earlier cuts reissued to the dead node, the
-// unique recipient, and the checkpoint. Final requires proof that sales
-// stopped at Checkpoint. A mere signature on an earlier sales count never
-// proves unspent capacity.
+// FenceTombstone is the Phase-2 write-off cut built from Phase-1 FreezeProofs
+// collected from a strict majority of cluster members (2 * len(Survivors) > N).
+// Every surviving node retires its edge to Dead; only the named Recipient books
+// the checkpoint, write-off, and any reissued or contingent capacity.
+//
+// Final requires out-of-band confirmation that Dead's sales stopped at
+// Checkpoint. Without Final, a compensable cut isolates reissued capacity in
+// ContingentSales until reconciled against a sealed ZombieReport.
 type FenceTombstone struct {
 	ClusterID                                              string
 	Dead, Recipient                                        int
 	Generation, Initial, PriorReissued, Checkpoint, Amount int64
+	Survivors                                              []int
 	ToDead, FromDead                                       []int64
 	Final, Compensable                                     bool
 }
+
+// FreezeProof is a survivor's durable Phase-1 freeze attestation for a dead
+// peer: once recorded in WAL, the survivor rejects all further transfers to
+// and packets from Dead so ToDead and FromDead cannot drift.
+type FreezeProof struct {
+	Survivor int
+	Dead     int
+	ToDead   int64
+	FromDead int64
+}
+
+// WriteOffPlan gathers Phase-1 FreezeProofs from live survivors and optional
+// previously frozen edge totals for already-written-off peers (for cascading
+// failures) to construct a validated strict-majority FenceTombstone.
+type WriteOffPlan struct {
+	ClusterID                                              string
+	N, Dead, Recipient                                     int
+	Generation, Initial, PriorReissued, Checkpoint, Amount int64
+	Proofs                                                 []FreezeProof
+	PriorToDead, PriorFromDead                             []int64
+	Final, Compensable                                     bool
+}
+
 type Contract struct {
 	Dead                                                                                int
 	Generation, MaxRemainingAtDead, Checkpoint, ProvablyUnspent, UnobservedWindow       int64
@@ -32,12 +57,77 @@ type CompensationContract struct{ OrderID, Units int64 }
 
 var ErrContract = errors.New("invalid or already applied offline contract")
 
-func (t FenceTombstone) SigningBytes() []byte {
-	b, _ := json.Marshal(t)
-	return append([]byte("inventory-cut-v1\x00"), b...)
+// PlanWriteOff validates Phase-1 FreezeProofs from a strict majority of live
+// cluster members and returns the corresponding Phase-2 FenceTombstone.
+func PlanWriteOff(p WriteOffPlan) (FenceTombstone, error) {
+	if p.N <= 0 || p.Dead < 0 || p.Dead >= p.N || p.Recipient < 0 || p.Recipient >= p.N || p.Recipient == p.Dead {
+		return FenceTombstone{}, ErrContract
+	}
+	toDead := make([]int64, p.N)
+	fromDead := make([]int64, p.N)
+	if len(p.PriorToDead) > 0 {
+		if len(p.PriorToDead) != p.N {
+			return FenceTombstone{}, ErrContract
+		}
+		copy(toDead, p.PriorToDead)
+	}
+	if len(p.PriorFromDead) > 0 {
+		if len(p.PriorFromDead) != p.N {
+			return FenceTombstone{}, ErrContract
+		}
+		copy(fromDead, p.PriorFromDead)
+	}
+	seen := make([]bool, p.N)
+	survivors := make([]int, 0, len(p.Proofs))
+	for _, fp := range p.Proofs {
+		if fp.Dead != p.Dead || fp.Survivor < 0 || fp.Survivor >= p.N || fp.Survivor == p.Dead || seen[fp.Survivor] || fp.ToDead < 0 || fp.FromDead < 0 {
+			return FenceTombstone{}, ErrContract
+		}
+		seen[fp.Survivor] = true
+		survivors = append(survivors, fp.Survivor)
+		toDead[fp.Survivor] = fp.ToDead
+		fromDead[fp.Survivor] = fp.FromDead
+	}
+	slices.Sort(survivors)
+	t := FenceTombstone{
+		ClusterID:     p.ClusterID,
+		Dead:          p.Dead,
+		Recipient:     p.Recipient,
+		Generation:    p.Generation,
+		Initial:       p.Initial,
+		PriorReissued: p.PriorReissued,
+		Checkpoint:    p.Checkpoint,
+		Amount:        p.Amount,
+		Survivors:     survivors,
+		ToDead:        toDead,
+		FromDead:      fromDead,
+		Final:         p.Final,
+		Compensable:   p.Compensable,
+	}
+	if _, err := t.upper(p.N); err != nil {
+		return FenceTombstone{}, err
+	}
+	return t, nil
 }
+
 func (t FenceTombstone) upper(n int) (int64, error) {
-	if t.Generation < 1 || t.Dead < 0 || t.Dead >= n || t.Recipient < 0 || t.Recipient >= n || t.Recipient == t.Dead || t.Initial < 0 || t.PriorReissued < 0 || t.PriorReissued > math.MaxInt64-t.Initial || len(t.ToDead) != n || len(t.FromDead) != n || t.ToDead[t.Dead] != 0 || t.FromDead[t.Dead] != 0 {
+	if n <= 0 || t.Generation < 1 || t.Dead < 0 || t.Dead >= n || t.Recipient < 0 || t.Recipient >= n || t.Recipient == t.Dead || t.Initial < 0 || t.PriorReissued < 0 || t.PriorReissued > math.MaxInt64-t.Initial || len(t.ToDead) != n || len(t.FromDead) != n || t.ToDead[t.Dead] != 0 || t.FromDead[t.Dead] != 0 {
+		return 0, ErrContract
+	}
+	seen := make([]bool, n)
+	hasRecipient := false
+	for _, s := range t.Survivors {
+		if s < 0 || s >= n || s == t.Dead || seen[s] {
+			return 0, ErrContract
+		}
+		seen[s] = true
+		if s == t.Recipient {
+			hasRecipient = true
+		}
+	}
+	// Strict majority quorum prevents split-brain partitions from issuing
+	// independent cuts for the same dead peer or mutually writing each other off.
+	if 2*len(t.Survivors) <= n || !hasRecipient {
 		return 0, ErrContract
 	}
 	// The dead node's credit also includes units earlier cuts reissued to it.
@@ -59,6 +149,7 @@ func (t FenceTombstone) upper(n int) (int64, error) {
 	}
 	return upper, nil
 }
+
 func (l *Ledger) applyContract(r record) error {
 	j := int(r.A)
 	if j < 0 || j >= l.N || j == l.ID {
@@ -67,7 +158,7 @@ func (l *Ledger) applyContract(r record) error {
 	c := l.Contracts[j]
 	switch r.Kind {
 	case RecordWriteOff:
-		if c != nil || r.C != l.Witness[j] || r.B < 1 || r.D < r.E || r.E < 0 {
+		if !l.Frozen[j] || c != nil || r.C != l.Witness[j] || r.B < 1 || r.D < r.E || r.E < 0 {
 			return errCorrupt
 		}
 		c = &Contract{Dead: j, Generation: r.B, MaxRemainingAtDead: r.D, Checkpoint: r.E, Reissued: r.F, Contingent: r.G, ExposureBound: r.G, orders: map[int64]int64{}}
@@ -89,7 +180,7 @@ func (l *Ledger) applyContract(r record) error {
 		c.Used += r.C
 		c.orders[r.B] = r.C
 		l.Orders[r.B] = -r.C
-		l.Sales = append(l.Sales, Sale{r.B, r.C})
+		l.ContingentSales[j] = append(l.ContingentSales[j], Sale{r.B, r.C})
 	case RecordCompensate:
 		if c == nil || c.Settled || r.C <= 0 {
 			return errCorrupt
@@ -109,17 +200,35 @@ func (l *Ledger) applyContract(r record) error {
 	return nil
 }
 
-// witnessed verifies an offline artifact against this node's witness quorum.
-func (e *engine) witnessed(cluster string, msg []byte, sigs []QuorumSig) bool {
-	if len(e.witnesses) == 0 || cluster != e.cluster {
-		return false
-	}
-	_, err := verifyQuorum(e.witnesses, msg, sigs, e.quorum)
-	return err == nil
-}
-func (n *Node) applyCut(t FenceTombstone, sigs []QuorumSig, comp bool) (c Contract, err error) {
+// FreezeDeadPeer performs Phase 1 of the two-phase write-off cut: durably
+// records RecordFreezeDead in the local WAL so no further Transfer/Receive or
+// late UDP packets for dead can mutate Sent/Witness, clears any pending
+// healing flag on the dead edge, and returns this survivor's frozen counters.
+func (n *Node) FreezeDeadPeer(dead int) (proof FreezeProof, err error) {
 	err = n.do(func(e *engine) error {
-		if comp != t.Compensable || !e.witnessed(t.ClusterID, t.SigningBytes(), sigs) {
+		if dead < 0 || dead >= e.N || dead == e.ID || e.Sealed {
+			return ErrContract
+		}
+		if !e.Frozen[dead] {
+			e.log(record{Kind: RecordFreezeDead, A: int64(dead)})
+			e.recv[dead] = e.Witness[dead]
+			e.out = slices.DeleteFunc(e.out, func(p Packet) bool { return p.To == dead })
+		}
+		e.edges[dead].healing = false
+		proof = FreezeProof{
+			Survivor: e.ID,
+			Dead:     dead,
+			ToDead:   e.Sent[dead],
+			FromDead: e.Witness[dead],
+		}
+		return nil
+	})
+	return
+}
+
+func (n *Node) applyCut(t FenceTombstone, comp bool) (c Contract, err error) {
+	err = n.do(func(e *engine) error {
+		if comp != t.Compensable || t.ClusterID != e.cluster {
 			return ErrContract
 		}
 		upper, err := t.upper(e.N)
@@ -127,8 +236,16 @@ func (n *Node) applyCut(t FenceTombstone, sigs []QuorumSig, comp bool) (c Contra
 			return err
 		}
 		j := t.Dead
-		if e.ID == j || e.Sealed || e.Contracts[j] != nil || t.ToDead[e.ID] != e.Sent[j] || t.FromDead[e.ID] != e.Witness[j] {
+		if e.ID == j || e.Sealed || !e.Frozen[j] || e.Contracts[j] != nil || t.ToDead[e.ID] != e.Sent[j] || t.FromDead[e.ID] != e.Witness[j] {
 			return ErrContract
+		}
+		if !slices.Contains(t.Survivors, e.ID) {
+			return ErrContract
+		}
+		for _, s := range t.Survivors {
+			if e.retired(s) {
+				return ErrContract
+			}
 		}
 		// Every survivor retires the edge. Only the named recipient books the
 		// checkpoint and the write-off, so summing all survivor ledgers is exact.
@@ -146,23 +263,24 @@ func (n *Node) applyCut(t FenceTombstone, sigs []QuorumSig, comp bool) (c Contra
 		}
 		e.log(r)
 		e.recv[j] = e.Witness[j]
+		e.edges[j].healing = false
 		e.out = slices.DeleteFunc(e.out, func(p Packet) bool { return p.To == j })
 		c = *e.Contracts[j]
 		return nil
 	})
 	return
 }
-func (n *Node) ApplyFencedWriteOff(t FenceTombstone, sigs []QuorumSig) (Contract, error) {
-	return n.applyCut(t, sigs, false)
+func (n *Node) ApplyFencedWriteOff(t FenceTombstone) (Contract, error) {
+	return n.applyCut(t, false)
 }
-func (n *Node) ApplyCompensableReissue(t FenceTombstone, sigs []QuorumSig) (Contract, error) {
-	return n.applyCut(t, sigs, true)
+func (n *Node) ApplyCompensableReissue(t FenceTombstone) (Contract, error) {
+	return n.applyCut(t, true)
 }
 
 // Gateways consult their durable local cut. Retirement is permanent even for a higher epoch.
 func (n *Node) Admit(id int) error {
 	return n.do(func(e *engine) error {
-		if id < 0 || id >= e.N || e.Contracts[id] != nil || e.Sealed {
+		if id < 0 || id >= e.N || e.Frozen[id] || e.Contracts[id] != nil || e.Sealed {
 			return ErrFenced
 		}
 		return nil
@@ -193,8 +311,8 @@ func (n *Node) ConsumeContingent(dead int, id, units int64) error {
 	})
 }
 
-// The offline verifier authenticates a complete sealed sales prefix. The signer
-// must include any independent receipts missing from a rolled-back snapshot.
+// ZombieReport captures a sealed node's ordinary sales prefix for reconciling
+// a compensable cut after a previously fenced or snapshot-restored node returns.
 type ZombieReport struct {
 	ClusterID  string
 	Dead       int
@@ -202,10 +320,6 @@ type ZombieReport struct {
 	Sales      []Sale
 }
 
-func (z ZombieReport) SigningBytes() []byte {
-	b, _ := json.Marshal(z)
-	return append([]byte("closed-sales-v1\x00"), b...)
-}
 func (n *Node) Seal(generation int64) (z ZombieReport, err error) {
 	err = n.do(func(e *engine) error {
 		if !e.Sealed {
@@ -219,13 +333,10 @@ func (n *Node) Seal(generation int64) (z ZombieReport, err error) {
 
 // Assign original sales from the bottom, contingent sales from the top.
 // Their intersection is max(0, sold - (upper - used)) <= used <= bound.
-func (n *Node) ReconcileZombie(z ZombieReport, sigs []QuorumSig) (result Contract, err error) {
+func (n *Node) ReconcileZombie(z ZombieReport) (result Contract, err error) {
 	err = n.do(func(e *engine) error {
 		c := e.Contracts[z.Dead]
-		if c == nil || c.Contingent == 0 || z.Generation != c.Generation || !e.witnessed(z.ClusterID, z.SigningBytes(), sigs) {
-			return ErrContract
-		}
-		if c.Settled {
+		if c == nil || c.Contingent == 0 || z.ClusterID != e.cluster || z.Generation != c.Generation || c.Settled {
 			return ErrContract
 		}
 		var sold int64

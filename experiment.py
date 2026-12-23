@@ -23,7 +23,7 @@ import json
 import math
 import random
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 from collections import defaultdict
 
@@ -326,7 +326,8 @@ class CentralLock:
         if s.down[L]:
             return False
         reach = 1 + sum(1 for j in range(self.N)
-                        if j != L and not s.down[j] and not s.blocked(L, j, s.now))
+                        if j != L and not s.down[j]
+                        and not s.blocked(L, j, s.now) and not s.blocked(j, L, s.now))
         return reach >= self.N // 2 + 1
 
     def leader_decide(self, rid, node):
@@ -716,6 +717,7 @@ V2_WAKE = 0.02
 FANOUT = 2
 PROBE_GAP = 8
 RANGE_EVERY = 8
+MAX_OPEN_PROBES = 16  # Bounded per-edge in-flight probe history for current incarnation.
 H_M = 96
 FRICTION_HORIZON = 8  # flights, independent of probe cadence
 FRICTION = 0.25
@@ -744,6 +746,7 @@ class Edge:
     hold: bool = False
     open_after_credit: bool = False
     ranged: bool = False
+    retry_window: int = 0
     open_ci: int = 0
     open_step: int = 0
     unacked_step: int = -1
@@ -758,19 +761,69 @@ class Edge:
     v_bar: float = 0.0
     cycle_bar: float = 0.0
     served: tuple = (-1, -1)
+    open_probes: dict = field(default_factory=dict)
 
     def limit(self):
         return 5 * (self.w_bar + 3 * math.sqrt(self.w_var))
 
-    def expired(self, step, n):
+    def probe_window(self, n):
         # A piggyback may wait for both a probe interval and a sparse sweep.
-        return step - self.open_step > max(self.limit(), 2 * PROBE_GAP, 2 * n)
+        return max(self.limit(), 2 * PROBE_GAP, 2 * n, self.retry_window)
+
+    def expired(self, step, n):
+        return step - self.open_step > self.probe_window(n)
+
+    def match_probe(self, aq):
+        if not aq:
+            return None
+        entry = self.open_probes.get(aq)
+        if entry is not None:
+            return aq, entry[0], entry[1], entry[2]
+        if aq == self.probe:
+            return aq, self.open_ci, self.open_step, self.open_after_credit
+        return None
+
+    def open_probe(self, step, size, epoch, demand):
+        self.last_probe = step
+        if self.probe:
+            if not self.expired(step, size):
+                return None
+            # A lost echo and a longer flight look identical on the local clock.
+            self.ranged = False
+            self.retry_window = 2 * math.ceil(self.probe_window(size))
+        self.serial += 1
+        n = epoch + self.serial
+        measure = not self.ranged or self.serial <= 2 or self.serial % RANGE_EVERY == 0
+        # Cantor pairing separates incarnations. Even IDs request immediate ranging.
+        self.probe = n * (n + 1) + 2 * epoch + int(not measure)
+        self.open_ci, self.open_step = demand, step
+        self.open_after_credit = self.hold
+        self.open_probes[self.probe] = (demand, step, self.hold)
+        if len(self.open_probes) > MAX_OPEN_PROBES:
+            del self.open_probes[next(iter(self.open_probes))]
+        return self.probe
+
+    def mark_credit(self):
+        self.hold = True
+        self.open_after_credit = False
+        if self.open_probes:
+            self.open_probes = {p: (ci, st, False) for p, (ci, st, _) in self.open_probes.items()}
+
+    def new_incarnation(self, echo, clear_open=True):
+        self.pending_echo = self.peer_probe = 0
+        if clear_open:
+            self.open_probes.clear()
+        # First contact after an outage can arrive during a long backoff.
+        # Retry immediately with the extended window unless this is the echo.
+        if self.retry_window and not self.match_probe(echo):
+            self.probe = 0
+            self.last_probe = -1
 
     def due(self, step, n):
         if self.probe and not self.pending_echo and self.unacked_step < 0 and not self.expired(step, n):
             return False
         # Bootstrap a matched interval as soon as the first range closes.
-        return (self.last_probe < 0 or (self.serial == 1 and not self.probe)
+        return (self.last_probe < 0 or (self.anchored and not self.cycle_bar and not self.probe)
                 or step - self.last_probe >= max(PROBE_GAP, self.w_bar))
 
     def nu_peer(self):
@@ -832,17 +885,9 @@ class ConservationFieldV2(LedgerBase):
         if edge.pending_echo:
             m['aq'], edge.pending_echo = edge.pending_echo, 0
         if allow_ping:
-            edge.last_probe = step
-            if edge.probe and edge.expired(step, self.N):
-                edge.probe = 0
-            if not edge.probe:
-                # Cantor pairing separates incarnations. Even IDs request immediate ranging.
-                edge.serial += 1
-                n = epoch + edge.serial
-                measure = edge.serial <= 2 or edge.serial % RANGE_EVERY == 0
-                edge.probe = m['p'] = n * (n + 1) + 2 * epoch + int(not measure)
-                edge.open_ci, edge.open_step = self.req_cnt[i], step
-                edge.open_after_credit = edge.hold
+            probe = edge.open_probe(step, self.N, epoch, self.req_cnt[i])
+            if probe is not None:
+                m['p'] = probe
             for _ in range(self.N - 2 if self.N - 1 > FANOUT else 0):
                 k = (self.hint_cursor[i] + 1) % self.N
                 while k == i or k == j:
@@ -854,11 +899,16 @@ class ConservationFieldV2(LedgerBase):
                     break
         self.sim.send(i, j, m)
 
-    def close_probe(self, i, edge):
+    def close_probe(self, i, edge, matched=None):
         step, ci = self.local_step[i], self.req_cnt[i]
-        if ranging(edge.probe):
-            flight_ci = ci - edge.open_ci
-            w_steps = max(1, step - edge.open_step)
+        if matched is None:
+            probe_id, open_ci, open_step, open_after_credit = (
+                edge.probe, edge.open_ci, edge.open_step, edge.open_after_credit)
+        else:
+            probe_id, open_ci, open_step, open_after_credit = matched
+        if ranging(probe_id):
+            flight_ci = ci - open_ci
+            w_steps = max(1, step - open_step)
             beta = SMOOTH if edge.ranged else 1.0
             diff = w_steps - edge.w_bar
             edge.w_bar += beta * diff
@@ -866,8 +916,9 @@ class ConservationFieldV2(LedgerBase):
             self.pool[i] += SMOOTH * (flight_ci - self.pool[i])
             edge.rtt_ci += beta * (flight_ci - edge.rtt_ci)
             edge.ranged = True
-        edge.probe = 0
-        if edge.open_after_credit:
+        edge.probe = edge.retry_window = 0
+        edge.open_probes.clear()
+        if open_after_credit:
             edge.hold = False
 
     def observe_cut(self, i, edge, cj, echo, pulse):
@@ -895,16 +946,21 @@ class ConservationFieldV2(LedgerBase):
         edge, step = self.edges[i][j], self.local_step[i]
         key = (m['e'], m['q'])
         if advanced:
-            edge.hold, edge.open_after_credit = True, False
+            edge.mark_credit()
         fresh = key > edge.key
         if fresh:
+            was_stale = edge.last_seen >= 0 and step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit())
             if key[0] != edge.key[0]:
-                edge.pending_echo = edge.peer_probe = 0
+                edge.new_incarnation(m.get('aq'), clear_open=(edge.key[0] >= 0 or key[0] > 0))
                 # Pre-reboot pressure is not evidence of demand in this incarnation.
                 edge.u_bar = edge.v_bar = edge.cycle_bar = 0.0
                 edge.anchored = False
-            elif step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit()):
+            elif was_stale:
                 edge.anchored = False
+                if edge.retry_window and not edge.match_probe(m.get('aq')):
+                    edge.probe = 0
+                    edge.last_probe = -1
+                    edge.retry_window = 0
             if m['r'] == self.sent[i][j]:
                 edge.unacked_step = -1
             elif m['r'] > edge.rep_r or edge.unacked_step < 0:
@@ -917,10 +973,11 @@ class ConservationFieldV2(LedgerBase):
             k, e, q, a, vq = m['g']
             if (e, q) > self.hint_key[i][k]:
                 self.hint_key[i][k], self.hint_a[i][k], self.hint_vq[i][k] = (e, q), a, vq
-        echo = edge.probe != 0 and m.get('aq') == edge.probe and m['e'] == edge.key[0]
+        matched = edge.match_probe(m.get('aq')) if m['e'] == edge.key[0] else None
+        echo = matched is not None
         pulse = fresh and m['t'] == 'PL'
         if echo:
-            self.close_probe(i, edge)
+            self.close_probe(i, edge, matched)
         if echo or pulse:
             self.observe_cut(i, edge, m['c'], echo, pulse)
         p = m.get('p', 0)
@@ -1325,6 +1382,47 @@ def test_sparse_echo():
     assert not sim.nviol and not any(b.final_check().values())
 
 
+def test_probe_backoff():
+    sim = Sim(SCENARIOS[1], V2, 1)
+    sim.replaying = True
+    field = sim.mech
+    edge = field.edges[0][1]
+    field.emit(0, 1, allow_ping=True)
+    first_probe = edge.probe
+    window = edge.probe_window(sim.N)
+    while window <= 512:
+        field.local_step[0] += window + 1
+        field.emit(0, 1, allow_ping=True)
+        assert not edge.ranged and ranging(edge.probe)
+        assert edge.retry_window == 2 * window
+        window *= 2
+    assert edge.retry_window > 128
+    # A slow echo for an earlier in-flight probe closes cold-start ranging in 1 RTT.
+    field.on_msg(0, 1, dict(t='ST', f=1, e=0, q=1, s=0, r=0, a=1, c=0, aq=first_probe))
+    assert edge.ranged and not edge.retry_window and edge.w_bar > 128
+    # Re-enter backoff, then a new peer incarnation becomes visible while retrying.
+    edge.open_probe(field.local_step[0], sim.N, 0, 0)
+    field.local_step[0] += math.ceil(edge.probe_window(sim.N)) + 1
+    field.emit(0, 1, allow_ping=True)
+    old = edge.probe
+    saved_win = edge.retry_window
+    assert saved_win > 0
+    report = dict(t='ST', f=1, e=1, q=1, s=0, r=0, a=1, c=0)
+    field.on_msg(0, 1, report)
+    assert field.targets(0) == [1]
+    field.emit(0, 1, allow_ping=True)
+    assert edge.probe > old and edge.retry_window == saved_win
+    field.on_msg(0, 1, dict(report, q=2, aq=old))
+    assert not edge.ranged and edge.retry_window
+    field.on_msg(0, 1, dict(report, q=3, aq=edge.probe))
+    assert edge.ranged and not edge.retry_window
+    # Reverse half-duplex (followers -> leader blocked) must lose CentralLock quorum.
+    rev_sc = dict(SCENARIOS[1], N=3, partition=lambda t, i, j: 0.0 <= t < 10.0 and i in (1, 2) and j == 0)
+    csim = Sim(rev_sc, 'CentralLock', 1)
+    csim.now = 1.0
+    assert not csim.mech.quorum()
+
+
 def test_crash_points():
     sc = dict(SCENARIOS[1], Q=4, partition=None, jit=0, crash=(0, 0, 0.1))
     cases = ('before WAL', 'after WAL before send', 'after send before recv', 'after recv before ack')
@@ -1558,12 +1656,14 @@ def main():
     print('# Conservation Field  |  V1 vs V2.2 (ConservationFieldV2)  |  deterministic seeds starting at 1')
     print('V1 cadence=%g, damping=%g, deadband=%g, EWMA=%g, low=%g, pulse=%g, stale=%g (local s)' % (
           GOSSIP, GAMMA, DEADBAND, TAU, LOW_RUNWAY, PULSE_INT, STALE))
-    print('V2.2 local cadence=%g s, regular control=2 steps, probe gap=%d steps, ranging=first 2 then every %d, '
+    print('V2.2 local cadence=%g s, regular control=2 steps, probe gap=%d steps, ranging=first 2 then every %d and on timeout (unbounded 2x backoff), '
           'memory=%d cycles, H_M=%d, friction=%g over %d flights, flight factor=2.2, probe fanout<=%d, retry missing peers while negative'
           % (V2_WAKE, PROBE_GAP, RANGE_EVERY, MEMORY, H_M, FRICTION, FRICTION_HORIZON, FANOUT))
     print('Wire includes network duplicates. Active=[0,duration), drain=%g s. Both use all client successes.' % DRAIN)
     test_wire()
     print('PASS wire negative cases 5/5')
+    test_probe_backoff()
+    print('PASS local probe backoff, retry on new incarnation, stale echo ignored')
     test_sparse_echo()
     print('PASS sparse echo  piggyback updates demand only, post-credit cut releases hold, hints isolated')
     print('PASS crash 4/4  ' + test_crash_points())

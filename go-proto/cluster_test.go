@@ -1128,3 +1128,241 @@ func TestSingleKeyAlreadyRangedRTTJumpReconverges(t *testing.T) {
 	t.Logf("LAN(6ms w=%.1f/%.1f) -> WAN(300ms) RTT jump re-ranged in %s (w=%.1f/%.1f), served %d hotspot sales in %s: total=%d/%d transfers=%d ZeroTimeWire=%d/%d oversell=0 leak=0",
 		lanW0, lanW1, rerangeDur.Round(time.Millisecond), wanW0, wanW1, hotspotOps, hotspotDur.Round(time.Millisecond), s0.Consumed+s1.Consumed, totalStock, transfers, captured.Load(), captured.Load())
 }
+
+// Heterogeneous step rates (4x/8x asymmetric wake cadence) must keep edges
+// ranged across odd and even probes, and cleanly re-range across a sudden high
+// RTT jump without deadlocking or thrashing.
+func TestHeterogeneousStepRateRangingAndRTTJump(t *testing.T) {
+	type inFlight struct {
+		deliverAt int
+		pkt       Packet
+	}
+	runScenario := func(t *testing.T, ratio, baseDelay, jumpAt, jumpDelay, totalTicks int) {
+		t.Helper()
+		root := scratch(t)
+		const initial = int64(30)
+		n0 := start(t, Config{ID: 0, N: 2, Initial: initial, Mode: ModeGroupCommit, Dir: filepath.Join(root, "0")})
+		n1 := start(t, Config{ID: 1, N: 2, Initial: initial, Mode: ModeGroupCommit, Dir: filepath.Join(root, "1")})
+		nodes := []*Node{n0, n1}
+
+		edgeState := func(n *Node, peer int) (ranged bool, w float64, cycle float64, serial int64, backoff int64) {
+			check(t, n.do(func(e *engine) error {
+				b := e.edges[peer]
+				ranged, w, cycle, serial, backoff = b.ranged, b.w, b.cycle, b.serial, b.backoff
+				return nil
+			}))
+			return
+		}
+
+		var wire []inFlight
+		enqueue := func(now, delay int, pkts []Packet) {
+			for _, p := range pkts {
+				wire = append(wire, inFlight{deliverAt: now + delay, pkt: p})
+			}
+		}
+
+		delay := baseDelay
+		var nextOrder int64
+		var sold int64
+		var rangedOnce bool
+		var droppedBeforeJump int
+		var rerangedAfterJump bool
+
+		for tick := 1; tick <= totalTicks; tick++ {
+			if jumpAt > 0 && tick == jumpAt {
+				delay = jumpDelay
+			}
+			// Deliver packets scheduled for this fast tick.
+			kept := wire[:0]
+			var due []Packet
+			for _, item := range wire {
+				if item.deliverAt <= tick {
+					due = append(due, item.pkt)
+				} else {
+					kept = append(kept, item)
+				}
+			}
+			wire = kept
+			for _, p := range due {
+				replies, err := nodes[p.To].Receive(p)
+				check(t, err)
+				enqueue(tick, delay, replies)
+			}
+
+			// Fast node 0 wakes every tick; slow node 1 wakes every ratio ticks.
+			pkts0, err := n0.Wake()
+			check(t, err)
+			enqueue(tick, delay, pkts0)
+			if tick%ratio == 0 {
+				pkts1, err := n1.Wake()
+				check(t, err)
+				enqueue(tick, delay, pkts1)
+			}
+
+			// Steady hotspot demand on fast node 0 to keep cycles and transfers active.
+			if tick%4 == 0 && sold < 2*initial-5 {
+				nextOrder++
+				if err := n0.Consume(nextOrder, 1); err == nil {
+					sold++
+				} else if !errors.Is(err, ErrQuota) {
+					t.Fatal(err)
+				}
+			}
+
+			r0, w0, c0, ser0, _ := edgeState(n0, 1)
+			if jumpAt == 0 {
+				if r0 && c0 > 0 {
+					rangedOnce = true
+				} else if rangedOnce && !r0 {
+					droppedBeforeJump++
+				}
+				_ = ser0
+			} else {
+				if tick < jumpAt && r0 && c0 > 0 {
+					rangedOnce = true
+				} else if tick < jumpAt && rangedOnce && !r0 {
+					droppedBeforeJump++
+				}
+				if tick > jumpAt && r0 && w0 >= float64(jumpDelay) {
+					rerangedAfterJump = true
+				}
+			}
+		}
+
+		r0, w0, c0, ser0, bo0 := edgeState(n0, 1)
+		if !rangedOnce {
+			t.Fatalf("ratio=%dx never ranged: ranged=%v w=%.2f cycle=%.2f serial=%d bo=%d", ratio, r0, w0, c0, ser0, bo0)
+		}
+		if droppedBeforeJump != 0 {
+			t.Fatalf("ratio=%dx dropped ranging %d times on odd probes before jump (serial=%d w=%.2f)", ratio, droppedBeforeJump, ser0, w0)
+		}
+		if jumpAt == 0 && ser0 < 12 {
+			t.Fatalf("expected >=12 probes (including odd probes), got serial=%d", ser0)
+		}
+		if jumpAt > 0 && !rerangedAfterJump {
+			t.Fatalf("ratio=%dx failed to re-range after RTT jump %d->%d: ranged=%v w=%.2f bo=%d", ratio, baseDelay, jumpDelay, r0, w0, bo0)
+		}
+		// Verify conservation and transfer progress across the asymmetric link.
+		s0, s1 := state(t, n0), state(t, n1)
+		if s0.Consumed+s1.Consumed != sold || s1.Sent[0] == 0 {
+			t.Fatalf("expected transfers from slow peer under hotspot: s0=%+v s1=%+v", s0, s1)
+		}
+		if s0.Consumed+s1.Consumed > 2*initial {
+			t.Fatalf("oversold: %d+%d > %d", s0.Consumed, s1.Consumed, 2*initial)
+		}
+	}
+
+	t.Run("8x_asymmetric_no_odd_probe_drop", func(t *testing.T) {
+		runScenario(t, 8, 1, 0, 0, 260)
+	})
+	t.Run("4x_asymmetric_midrun_rtt_jump", func(t *testing.T) {
+		runScenario(t, 4, 1, 120, 22, 460)
+	})
+}
+
+// Dropped steady-state Transfer packets and dropped post-reboot healing packets
+// must self-heal via cumulative retransmissions and probe re-issuance without
+// stalling silently (even with duplicate-replay suppression active).
+func TestDroppedSteadyStateAndHealingPacketsNoStall(t *testing.T) {
+	t.Run("dropped_steady_state_transfer", func(t *testing.T) {
+		root := scratch(t)
+		n0 := start(t, Config{ID: 0, N: 2, Initial: 20, Mode: ModeGroupCommit, Dir: filepath.Join(root, "0")})
+		n1 := start(t, Config{ID: 1, N: 2, Initial: 20, Mode: ModeGroupCommit, Dir: filepath.Join(root, "1")})
+
+		// Drop the initial Transfer packet completely.
+		_, err := n0.Transfer(1, 7)
+		check(t, err)
+
+		for range 40 {
+			for _, p := range mustWake(t, n0) {
+				for _, r := range mustReceive(t, n1, p) {
+					_, err := n0.Receive(r)
+					check(t, err)
+				}
+			}
+			for _, p := range mustWake(t, n1) {
+				for _, r := range mustReceive(t, n0, p) {
+					_, err := n1.Receive(r)
+					check(t, err)
+				}
+			}
+			if state(t, n1).Recv[0] == 7 {
+				break
+			}
+		}
+		if s1 := state(t, n1); s1.Recv[0] != 7 || s1.Available != 27 {
+			t.Fatalf("dropped steady-state transfer stalled: %+v", s1)
+		}
+		var unacked int64
+		check(t, n0.do(func(e *engine) error { unacked = e.edges[1].unacked; return nil }))
+		if unacked != -1 {
+			t.Fatalf("sender unacked not cleared after delivery: %d", unacked)
+		}
+	})
+
+	t.Run("dropped_healing_packets_after_reboot", func(t *testing.T) {
+		root := scratch(t)
+		c0 := Config{ID: 0, N: 2, Initial: 20, Mode: ModeGroupCommit, Dir: filepath.Join(root, "0")}
+		c1 := Config{ID: 1, N: 2, Initial: 20, Mode: ModeGroupCommit, Dir: filepath.Join(root, "1")}
+		n0 := start(t, c0)
+		n1 := start(t, c1)
+
+		pkt, err := n0.Transfer(1, 6)
+		check(t, err)
+		_, err = n1.Receive(pkt)
+		check(t, err)
+		// Node 1 crashes and reboots into Epoch 2 with Healing[0] == true.
+		check(t, n1.Close())
+		n1 = reopen(t, c1)
+		if s1 := state(t, n1); !s1.Healing[0] || s1.Recv[0] != 0 {
+			t.Fatalf("expected rebooted node 1 to heal peer 0: %+v", s1)
+		}
+
+		// Drop node 1's initial wake packets (PL + first probe) AND drop node 0's first reply.
+		_ = mustWake(t, n1)
+		droppedReply := false
+		for range 80 {
+			for _, p := range mustWake(t, n1) {
+				replies := mustReceive(t, n0, p)
+				for _, r := range replies {
+					if !droppedReply {
+						droppedReply = true
+						continue
+					}
+					_, err := n1.Receive(r)
+					check(t, err)
+				}
+			}
+			for _, p := range mustWake(t, n0) {
+				if !droppedReply {
+					droppedReply = true
+					continue
+				}
+				for _, r := range mustReceive(t, n1, p) {
+					_, err := n0.Receive(r)
+					check(t, err)
+				}
+			}
+			if s1 := state(t, n1); !s1.Healing[0] && s1.Recv[0] == 6 {
+				break
+			}
+		}
+		if s1 := state(t, n1); s1.Healing[0] || s1.Recv[0] != 6 || s1.Available != 26 {
+			t.Fatalf("dropped healing packets caused silent stall: %+v", s1)
+		}
+	})
+}
+
+func mustWake(t *testing.T, n *Node) []Packet {
+	t.Helper()
+	pkts, err := n.Wake()
+	check(t, err)
+	return pkts
+}
+
+func mustReceive(t *testing.T, n *Node, p Packet) []Packet {
+	t.Helper()
+	pkts, err := n.Receive(p)
+	check(t, err)
+	return pkts
+}

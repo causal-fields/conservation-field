@@ -60,6 +60,7 @@ const (
 	RecordCompensate // dead, order, units
 	RecordSettlement // dead, final sales, overlap
 	RecordCommit     // batch trailer: record count, CRC32 of the batch's frames
+	RecordFreezeDead // dead peer frozen locally (Phase 1 before any write-off cut)
 )
 
 type record struct{ Kind, A, B, C, D, E, F, G, H int64 }
@@ -79,17 +80,26 @@ type Ledger struct {
 	ID, N                    int
 	Initial, Epoch, Consumed int64
 	Sent, Witness            []int64
+	Frozen                   []bool
 	Orders                   map[int64]int64
 	Sales                    []Sale
+	ContingentSales          map[int][]Sale
 	Contracts                map[int]*Contract
 	Sealed                   bool
-	// Seq counts applied records; signed receipts bind to it.
-	Seq    int64
-	signer *receiptSigner
 }
 
 func newLedger(id, n int, initial int64) Ledger {
-	return Ledger{ID: id, N: n, Initial: initial, Sent: make([]int64, n), Witness: make([]int64, n), Orders: make(map[int64]int64), Contracts: make(map[int]*Contract)}
+	return Ledger{
+		ID:              id,
+		N:               n,
+		Initial:         initial,
+		Sent:            make([]int64, n),
+		Witness:         make([]int64, n),
+		Frozen:          make([]bool, n),
+		Orders:          make(map[int64]int64),
+		ContingentSales: make(map[int][]Sale),
+		Contracts:       make(map[int]*Contract),
+	}
 }
 
 var errCorrupt = errors.New("invalid WAL record")
@@ -102,7 +112,6 @@ func (l *Ledger) apply(r record) error {
 			return errCorrupt
 		}
 		l.Epoch = r.A
-		l.signer.rotate(uint64(r.A))
 	case RecordConsume:
 		if l.Sealed || r.A <= 0 || r.B <= 0 || r.C <= l.Consumed || r.C != l.Consumed+r.B || l.Orders[r.A] != 0 {
 			return errCorrupt
@@ -110,9 +119,13 @@ func (l *Ledger) apply(r record) error {
 		l.Orders[r.A] = r.B
 		l.Sales = append(l.Sales, Sale{r.A, r.B})
 		l.Consumed = r.C
-		l.signer.sign(ReceiptConsume, 0, uint64(r.A), uint64(r.B), uint64(l.Seq+1))
+	case RecordFreezeDead:
+		if j < 0 || j >= l.N || j == l.ID || l.Sealed || l.Frozen[j] || l.Contracts[j] != nil {
+			return errCorrupt
+		}
+		l.Frozen[j] = true
 	case RecordSent, RecordReceipt:
-		if j < 0 || j >= l.N || j == l.ID || l.Sealed || l.Contracts[j] != nil {
+		if j < 0 || j >= l.N || j == l.ID || l.Sealed || l.Frozen[j] || l.Contracts[j] != nil {
 			return errCorrupt
 		}
 		row := l.Sent
@@ -133,7 +146,6 @@ func (l *Ledger) apply(r record) error {
 			return err
 		}
 	}
-	l.Seq++
 	return nil
 }
 
@@ -144,7 +156,7 @@ func AuditWAL(dir string, id, n int, initial int64) (Ledger, error) {
 		return Ledger{}, err
 	}
 	defer f.Close()
-	return replay(f, newLedger(id, n, initial), false, SyncFullFsync)
+	return replay(f, dir, newLedger(id, n, initial), false, SyncFullFsync)
 }
 func decodeFrame(b []byte) (record, bool) {
 	var r record
@@ -161,7 +173,7 @@ func decodeFrame(b []byte) (record, bool) {
 // commit trailer lies inside an acknowledged batch and is corruption. Anything
 // after the last trailer (a partial frame, whole but uncommitted frames, or
 // zeroed sectors) was never acknowledged and is truncated by the owner.
-func replay(f *os.File, l Ledger, repair bool, barrier BarrierMode) (Ledger, error) {
+func replay(f *os.File, dir string, l Ledger, repair bool, barrier BarrierMode) (Ledger, error) {
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return l, err
@@ -202,7 +214,10 @@ func replay(f *os.File, l Ledger, repair bool, barrier BarrierMode) (Ledger, err
 	if err := f.Truncate(int64(committed)); err != nil {
 		return l, err
 	}
-	return l, syncFile(f, barrier)
+	if err := syncFile(f, barrier); err != nil {
+		return l, err
+	}
+	return l, syncDir(dir, barrier)
 }
 
 type wal struct {
@@ -232,7 +247,7 @@ func openWALWithSyncMode(c Config, l Ledger, barrier BarrierMode) (*wal, Ledger,
 	if c.Bootstrap {
 		err = syncDir(c.Dir, barrier)
 	} else {
-		l, err = replay(f, l, true, barrier)
+		l, err = replay(f, c.Dir, l, true, barrier)
 		if err == nil && l.Epoch == 0 {
 			err = errCorrupt
 		}
@@ -240,7 +255,7 @@ func openWALWithSyncMode(c Config, l Ledger, barrier BarrierMode) (*wal, Ledger,
 	if err == nil {
 		r := record{Kind: RecordEpoch, A: l.Epoch + 1, B: int64(l.ID), C: int64(l.N), D: l.Initial}
 		if err = l.apply(r); err == nil {
-			err = w.commit([]record{r})
+			err = w.commitBatch([]record{r})
 		}
 	}
 	if err != nil {
@@ -249,24 +264,33 @@ func openWALWithSyncMode(c Config, l Ledger, barrier BarrierMode) (*wal, Ledger,
 	}
 	return w, l, nil
 }
+func (w *wal) commitBatch(records []record) error {
+	if len(records) == 0 {
+		return nil
+	}
+	buf := make([]byte, 0, (len(records)+1)*frameSize)
+	for _, r := range records {
+		buf = r.appendTo(buf)
+	}
+	buf = record{Kind: RecordCommit, A: int64(len(records)), B: int64(crc32.ChecksumIEEE(buf))}.appendTo(buf)
+	if _, err := w.file.Write(buf); err != nil {
+		return err
+	}
+	if err := syncFile(w.file, w.barrier); err != nil {
+		return err
+	}
+	w.syncs++
+	return nil
+}
 func (w *wal) commit(records []record) error {
 	for len(records) > 0 {
 		n := len(records)
 		if w.mode == ModePerOpSync {
 			n = 1
 		}
-		buf := make([]byte, 0, (n+1)*frameSize)
-		for _, r := range records[:n] {
-			buf = r.appendTo(buf)
-		}
-		buf = record{Kind: RecordCommit, A: int64(n), B: int64(crc32.ChecksumIEEE(buf))}.appendTo(buf)
-		if _, err := w.file.Write(buf); err != nil {
+		if err := w.commitBatch(records[:n]); err != nil {
 			return err
 		}
-		if err := syncFile(w.file, w.barrier); err != nil {
-			return err
-		}
-		w.syncs++
 		records = records[n:]
 	}
 	return nil

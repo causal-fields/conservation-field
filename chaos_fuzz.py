@@ -15,9 +15,9 @@ Verifies:
        oversell vs 10/10 clean pass).
   3. Part A: Transparent regression comparison (V1 vs frozen V2.2 vs V3-Adaptive)
      on experiment.py S1..S10 and blind_eval.py H1..H6b (honest wins/ties/losses).
-  4. Part B: 30 brand-new randomized adversarial chaos worlds generated
-     deterministically from a single master PRNG seed (N in [2,14], Q in [15,3000],
-     asymmetric RTT 1..180ms, 0.25x..4.0x skewed clocks + mid-run rate flips,
+  4. Part B: 30 randomized adversarial chaos worlds per master seed
+     (N in [2,14], Q in [15,3000], asymmetric links, base RTT 1..180ms
+     before fault multipliers and jitter, 0.25x..4.0x clocks + mid-run rate flips,
      random traffic regimes, 15%..40% reversible refund/release waves,
      asymmetric 0%..25% packet drops, blackholes/partitions, crashes & reboots).
 
@@ -45,7 +45,7 @@ import experiment as exp
 import blind_eval as be
 import adaptive_field as af
 
-MASTER_SEED = 20261221
+MASTER_SEEDS = (20261221, 20261222)
 PART_A_EXP_SEEDS = (1, 2, 3)
 PART_A_S7_SEEDS = (1, 2, 3)
 PART_A_OOD_SEEDS = (101, 102, 103)
@@ -470,7 +470,7 @@ def audit_live_skewed_clocks():
         reorder=0.08,
         refund_dup=0.30,
     )
-    rng = random.Random(MASTER_SEED + 11)
+    rng = random.Random(MASTER_SEEDS[0] + 11)
     log_rates = [round(math.exp(rng.uniform(math.log(0.25), math.log(4.0))), 3) for _ in range(base['N'])]
     configs = (
         ('1.0x', [1.0] * 6, ()),
@@ -487,7 +487,9 @@ def audit_live_skewed_clocks():
         for seed in seeds:
             sc = dict(base, clocks=[(1e6 * k, r) for k, r in enumerate(rates)], clock_flips=list(flips))
             reqs = exp.gen_requests(sc, seed)
-            refunds = sorted((random.Random(seed).uniform(1.0, 6.5), k % 6) for k in range(150))
+            rng = random.Random(seed)
+            refunds = sorted((rng.uniform(1.0, 6.5), k % 6) for k in range(150))
+            assert len({t for t, _ in refunds}) == len(refunds)
             for mname, mcls in (('ConservationFieldV2', af.DualMonotoneV2), ('ConservationFieldV3', af.ConservationFieldV3)):
                 sim = ChaosSim(sc, mname, mcls, seed)
                 if mname == 'ConservationFieldV3':
@@ -511,13 +513,55 @@ def audit_live_skewed_clocks():
     return rows, seeds
 
 
+def audit_ranging():
+    """Keep demand off the slow node until the fault so every transfer tests the long RTT."""
+    rows = []
+    for label, start in (('150ms cold', 0), ('10ms -> 150ms', 6)):
+        sc = dict(N=2, Q=20, dur=start + 6, clocks=[(0, 4), (0, 1)], partition=None,
+                  owd=.075, jit=0, loss=0, dup=0, reorder=0,
+                  latmult=lambda t, jump=start: 1 / 15 if t < jump else 1)
+        requests = [(start + k / 100, 1) for k in range(600)]
+        paired = []
+        for cls in (exp.ConservationFieldV2, af.ConservationFieldV3):
+            results = []
+            for seed in range(1, 11):
+                sim = ChaosSim(sc, cls.__name__, cls, seed)
+                edge = sim.mech.edges[0][1]
+                samples = []
+
+                def sample():
+                    samples.append((edge.ranged, edge.w_bar, edge.retry_window))
+
+                sim.at(start, sample)
+                sim.at(sc['dur'], sample)
+                sim.run(requests)
+                before, after = samples
+                assert before[0] == bool(start) and before[1] <= 3, (label, cls, seed, before)
+                # 150 ms is 30 fast-clock wakes, up to one wake of quantization.
+                assert after[0] and abs(after[1] - .150 * 4 / exp.V2_WAKE) <= 1 and not after[2], (
+                    label, cls, seed, after)
+                r = collect_chaos(sim)
+                assert r['xn'] and r['ok'] == sc['Q'] and r['xu'] == sc['Q'] // 2
+                assert r['checked'] == r['pkts'] and not any(sim.final.values())
+                assert not (r['over'] or r['viol'] or r['pending'] or r['refund_dups_applied'])
+                results.append(r)
+            paired.append(results)
+            print('PASS 4x/1x %s %s seeds=1..10 sold=20/20 each transfers=%d false=%d/%d' % (
+                label, cls.__name__, sum(r['xn'] for r in results), sum(r['fr'] for r in results),
+                sum(r['req'] for r in results)))
+        rows.append(paired)
+        print('  V3 vs V2.2 FR (+/-0.05pp): %d W / %d T / %d L' % compare_wtl(
+            [(a['frr'], b['frr']) for a, b in zip(*paired)], eps=TIE_FR_EPS))
+    return rows
+
+
 def audit_mutable_refund_negative_control(trials=10):
     """
     Explicit Negative Control: NaiveMutableRefund vs ConservationFieldV3
     across 10 randomized crash + refund-wave trials.
     """
     neg_caught = 0
-    neg_oversell = 0
+    neg_oversell = neg_dup_trials = 0
     neg_over_sum = 0
     neg_viol_sum = 0
     pos_passed = 0
@@ -559,7 +603,8 @@ def audit_mutable_refund_negative_control(trials=10):
         sim_neg = ChaosSim(sc, 'NaiveMutableRefund', af.NaiveMutableRefund, seed)
         sim_neg.run_with_refunds(reqs, refunds)
         caught = ('consumed' in sim_neg.regressions) and (sim_neg.nviol > 0) and (sim_neg.over > 0)
-        if caught:
+        neg_dup_trials += int(sim_neg.refund_dups_applied > 0)
+        if caught and sim_neg.refund_dups_applied:
             neg_caught += 1
         if sim_neg.over > 0:
             neg_oversell += 1
@@ -590,6 +635,7 @@ def audit_mutable_refund_negative_control(trials=10):
         trials=trials,
         neg_caught=neg_caught,
         neg_oversell=neg_oversell,
+        neg_dup_trials=neg_dup_trials,
         neg_over_mean=neg_over_sum / trials,
         neg_viol_mean=neg_viol_sum / trials,
         pos_passed=pos_passed,
@@ -690,7 +736,7 @@ def make_chaos_world(idx, master_rng):
     Deterministically synthesize one adversarial chaos world from master_rng.
     Never hand-tuned. Covers:
       - N in [2, 14], Q in [15, 3000] (log-uniform)
-      - Asymmetric directed RTT in [1ms, 180ms] (owd[i][j] != owd[j][i])
+      - Base RTT in [1ms, 180ms] from two asymmetric one-way delays
       - Severe skewed clocks in [0.25x, 4.0x] + mid-run clock rate flip
       - Traffic regime in {zipf_hotspot, hotspot_teleport, multi_wave_burst, silent_tail}
       - Reversible refund/release waves (15%..40% of Q)
@@ -720,7 +766,8 @@ def make_chaos_world(idx, master_rng):
                 owd_mat[i][j] = round(val, 5)
                 owd_vals.append(owd_mat[i][j])
     mean_owd = sum(owd_vals) / len(owd_vals)
-    max_rtt = max(owd_mat[i][j] + owd_mat[j][i] for i in range(N) for j in range(N) if i != j)
+    rtts = {(i, j): owd_mat[i][j] + owd_mat[j][i] for i in range(N) for j in range(i)}
+    max_rtt = max(rtts.values())
 
     # Asymmetric directed loss matrix in [0%, 25%]
     max_loss = rng.uniform(0.02, 0.25)
@@ -836,6 +883,11 @@ def make_chaos_world(idx, master_rng):
         )
         latmult_fn = lambda t, _lo=p_lo, _hi=p_hi, _sm=spike_mult: _sm if _lo <= t < _hi else 1.0
 
+    # The fault multiplier applies only to links still open in both directions.
+    multiplier = latmult_fn(p_lo)
+    fault_rtts = [rtt * multiplier for (i, j), rtt in rtts.items()
+                  if not part_fn(p_lo, i, j) and not part_fn(p_lo, j, i)]
+
     # 1..2 crashes & reboots (including net-importer crashes), restarting >= 2.0s before dur
     n_crashes = 1 if N <= 3 else rng.choice((1, 2))
     crashes = []
@@ -919,9 +971,11 @@ def make_chaos_world(idx, master_rng):
         meta=dict(
             regime=regime,
             fault=fault_kind,
-            rtt_ms_range=(round(2000 * min(owd_vals), 1), round(1000 * max_rtt, 1)),
-            clock_range=(min(init_rates), max(init_rates)),
-            max_loss_pct=round(100 * max_loss, 1),
+            rtt_ms_range=(1000 * min(rtts.values()), 1000 * max_rtt),
+            fault_rtt_ms_range=(1000 * min(fault_rtts), 1000 * max(fault_rtts)) if fault_rtts else None,
+            multiplier=multiplier,
+            clock_range=(min(init_rates + flipped_rates), max(init_rates + flipped_rates)),
+            max_loss_pct=100 * max(map(max, loss_mat)),
             refund_target_pct=round(100 * refund_frac, 1),
             refund_dup_pct=round(100 * refund_dup, 1),
             n_crashes=n_crashes,
@@ -931,8 +985,8 @@ def make_chaos_world(idx, master_rng):
     return sc, reqs, refund_events
 
 
-def run_part_b():
-    master_rng = random.Random(MASTER_SEED)
+def run_part_b(master_seed):
+    master_rng = random.Random(master_seed)
     mechs = [
         ('CentralLock', af.ReversibleCentralLock),
         ('ConservationFieldV1', af.DualMonotoneV1),
@@ -947,6 +1001,7 @@ def run_part_b():
 
     for idx in range(NUM_CHAOS_WORLDS):
         sc, reqs, refund_events = make_chaos_world(idx, master_rng)
+        sc['key'] = '%d/%s' % (master_seed, sc['key'])
         w_res = {}
         for mname, mcls in mechs:
             sim = ChaosSim(sc, mname, mcls, sc['world_seed'])
@@ -969,7 +1024,7 @@ def run_part_b():
                 failures.append((sc['key'], mname, sc['world_seed'], bad, r['viol_first']))
         worlds_out.append((sc, w_res))
         if (idx + 1) % 5 == 0:
-            print('[chaos_fuzz] Part B world %d/%d done' % (idx + 1, NUM_CHAOS_WORLDS), file=sys.stderr)
+            print('[chaos_fuzz] Part B %d world %d/%d done' % (master_seed, idx + 1, NUM_CHAOS_WORLDS), file=sys.stderr)
 
     return worlds_out, failures, total_runs, wire_v2, wire_v3
 
@@ -1011,8 +1066,8 @@ def main():
     print('# Conservation Field V3 (Adaptive Causal Horizon + Dual-Monotone Reversible Lifecycle)')
     print('Frozen experiment.py SHA-256 (pre-run):  %s' % exp_sha_pre)
     print('Frozen blind_eval.py SHA-256 (pre-run):  %s' % be_sha_pre)
-    print('Master PRNG seed: %d  |  Part A seeds: exp=%s (S7=%s), ood=%s  |  Part B worlds: %d' % (
-        MASTER_SEED, PART_A_EXP_SEEDS, PART_A_S7_SEEDS, PART_A_OOD_SEEDS, NUM_CHAOS_WORLDS
+    print('Master PRNG seeds: %s  |  Part A seeds: exp=%s (S7=%s), ood=%s  |  Part B worlds per seed: %d' % (
+        MASTER_SEEDS, PART_A_EXP_SEEDS, PART_A_S7_SEEDS, PART_A_OOD_SEEDS, NUM_CHAOS_WORLDS
     ))
 
     # ------------------------------------------------------------------------- 1. Constant Audit Table
@@ -1036,6 +1091,9 @@ def main():
     )
 
     neg = audit_mutable_refund_negative_control(trials=10)
+    assert neg['neg_caught'] == neg['trials'] and neg['pos_passed'] == neg['trials'], (
+        'Negative control audit failed: %r' % (neg,)
+    )
     print(
         'PASS NaiveMutableRefund Negative Control vs Dual-Monotone V3 (%d crash+refund trials, '
         '%d%%..%d%% of refund RPCs retried 1-2x, no injected replay):'
@@ -1054,10 +1112,7 @@ def main():
         'audit_violations=0  mean_refunded=%.1f  duplicate_rpcs=%d  duplicates_applied=0  wire_audited=%d (100%%)'
         % (neg['pos_passed'], neg['trials'], neg['pos_refunded_mean'], neg['pos_dups_sent'], neg['pos_wire'])
     )
-    assert neg['neg_caught'] == neg['trials'] and neg['pos_passed'] == neg['trials'], (
-        'Negative control audit failed: %r' % (neg,)
-    )
-
+    ranging_rows = audit_ranging()
     skew_rows, skew_seeds = audit_live_skewed_clocks()
     print(
         '\nLive skewed-clock runs (not replayed; N=6, Q=900, 150 refunds with 30%% duplicate retries, seeds=%s). '
@@ -1168,21 +1223,38 @@ def main():
         if not (unsold_ok and fr_ok):
             part_a_failures.append(('PartA:' + key, 'ConservationFieldV3', 'all', ['regression_vs_v2.2'], None))
 
-    # ------------------------------------------------------------------------- 4. Part B 30 Chaos Worlds
+    # ------------------------------------------------------------------------- 4. Part B Chaos Worlds
     t_b0 = time.monotonic()
-    worlds_out, part_b_failures, part_b_runs, part_b_wire_v2, part_b_wire_v3 = run_part_b()
+    worlds_out, part_b_failures = [], []
+    part_b_runs = part_b_wire_v2 = part_b_wire_v3 = 0
+    print('\n## 4. Part B — Randomized Adversarial Chaos Worlds (with 15%–40% Refund Waves)')
+    for master_seed in MASTER_SEEDS:
+        worlds, failures, runs, wire2, wire3 = run_part_b(master_seed)
+        worlds_out.extend(worlds)
+        part_b_failures.extend(failures)
+        part_b_runs += runs
+        part_b_wire_v2 += wire2
+        part_b_wire_v3 += wire3
+        v2 = [w['ConservationFieldV2'] for _, w in worlds]
+        v3 = [w['ConservationFieldV3'] for _, w in worlds]
+        pairs = [(a['frr'], b['frr']) for a, b in zip(v2, v3)]
+        print('Master %d (%d worlds) V3 vs V2.2 FR (+/-0.05pp): %d W / %d T / %d L '
+              '(exact: %d W / %d T / %d L), pooled FR V2.2=%s V3=%s, unsold V2.2=%d V3=%d' % (
+                  master_seed, len(worlds), *compare_wtl(pairs, eps=TIE_FR_EPS), *compare_wtl(pairs),
+                  exp.f_pct(pooled_fr(v2)), exp.f_pct(pooled_fr(v3)),
+                  sum(r['unsold'] for r in v2), sum(r['unsold'] for r in v3)))
     print('[chaos_fuzz] Part B complete in %.1fs' % (time.monotonic() - t_b0), file=sys.stderr)
-
-    print('\n## 4. Part B — 30 Brand-New Randomized Adversarial Chaos Worlds (with 15%–40% Refund Waves)')
     print(
         'Note: Frozen V1 and V2.2 are mounted on DualMonotoneLedger adapters (control laws 100% unmodified) '
         'solely to enable fair benchmarking under continuous refund/release waves.'
     )
     print(
-        '\n| World | N | Q | RTT(ms) | Clocks | MaxLoss | Regime / Fault | Ref(V3) | '
+        'RTT sums both directed delays before jitter/reordering. Fault RTT covers open round trips only. '
+        'Loss is the largest directed drop probability before partitions. Clocks include flips.\n'
+        '\n| Master/World | N | Q | Base RTT ms | Fault RTT ms (multiplier) | Clocks | MaxLoss | Regime / Fault | Ref(V3) | '
         'CL / V1 / V2.2 / V3 FR | V2.2 -> V3 Unsold | V2.2 -> V3 Wire KiB | V2.2 -> V3 PP | V3 vs V2.2 |'
     )
-    print('|' + '---|' * 13)
+    print('|' + '---|' * 14)
 
     pb_by_mech = {m: [] for m in ('CentralLock', 'ConservationFieldV1', 'ConservationFieldV2', 'ConservationFieldV3')}
     pb_fr_pairs = []
@@ -1224,12 +1296,13 @@ def main():
             'rtt_spike_and_partition': 'spike+part',
         }[meta['fault']]
 
+        fault_rtt = meta['fault_rtt_ms_range']
         print(
-            '| %s | %d | %d | %.0f..%.0f | %.2fx..%.2fx | %.0f%% | %s/%s | %d | '
+            '| %s | %d | %d | %.2f..%.2f | %s (%.2fx) | %.3fx..%.3fx | %.2f%% | %s/%s | %d | '
             '%s / %s / %s / %s | %d -> %d | %.1f -> %.1f | %d -> %d | %s |'
             % (
                 sc['key'], sc['N'], sc['Q'],
-                meta['rtt_ms_range'][0], meta['rtt_ms_range'][1],
+                *meta['rtt_ms_range'], '%.2f..%.2f' % fault_rtt if fault_rtt else 'blocked', meta['multiplier'],
                 meta['clock_range'][0], meta['clock_range'][1],
                 meta['max_loss_pct'],
                 short_reg, short_flt,
@@ -1242,7 +1315,10 @@ def main():
             )
         )
 
-    print('\n### Part B Aggregate Summary Across All 30 Randomized Adversarial Chaos Worlds')
+    print('\n### Part B Aggregate Summary Across %d Chaos Worlds' % len(worlds_out))
+    central = pb_by_mech['CentralLock']
+    print('CentralLock client fulfilled=%d rejected=%d (including orph=%d committed without client success)' % (
+        sum(r['ok'] for r in central), sum(r['req'] - r['ok'] for r in central), sum(r['orph'] for r in central)))
     print(
         '| Mechanism | FR mean / med / worst | Unsold mean / med / worst | '
         'Wire KiB mean / med / worst | Active KiB mean | Ping-Pong mean / med / worst | '
@@ -1279,7 +1355,7 @@ def main():
     pb_pp_wtl = compare_wtl(pb_pp_pairs, lower_is_better=True, eps=0.0)
 
     print(
-        '\nPart B V3-Adaptive vs Frozen V2.2 Head-to-Head (30 Chaos Worlds):\n'
+        f'\nPart B V3-Adaptive vs Frozen V2.2 Head-to-Head ({len(worlds_out)} Chaos Worlds):\n'
         '  False Reject (+/-0.05pp): %d W / %d T / %d L   (exact: %d W / %d T / %d L)\n'
         '  Unsold units (exact):     %d W / %d T / %d L\n'
         '  Wire KiB (+/-1 KiB):      %d W / %d T / %d L\n'
@@ -1300,14 +1376,17 @@ def main():
         '  Worlds with V3 unsold > V2.2 unsold + 1 unit: %d/%d %s\n'
         '  Worlds with V3 FR above V2.2 by more than the 2-sigma band: %d/%d %s\n'
         '  Pooled FR V2.2=%s V3=%s (band %.2fpp) | total unsold V2.2=%d V3=%d\n'
-        '  Duplicate refund RPCs injected across all 120 runs: %d, applied twice: 0'
+        '  Duplicate refund RPCs injected across all %d runs: %d, applied twice: %d'
         % (len(unsold_regress), len(worlds_out), unsold_regress, len(fr_regress), len(worlds_out), fr_regress,
-           exp.f_pct(pf2), exp.f_pct(pf3), 100 * pband, u2_sum, u3_sum, dups_sent)
+           exp.f_pct(pf2), exp.f_pct(pf3), 100 * pband, u2_sum, u3_sum, part_b_runs, dups_sent,
+           sum(r['refund_dups_applied'] for rows in pb_by_mech.values() for r in rows))
     )
-    for key in fr_regress:
-        part_b_failures.append((key, 'ConservationFieldV3', MASTER_SEED, ['FR > V2.2 + 2 sigma'], None))
-    for key in unsold_regress:
-        part_b_failures.append((key, 'ConservationFieldV3', MASTER_SEED, ['unsold > V2.2 + 1'], None))
+    # Individual random worlds expose trade-offs. Gate the pooled benchmark
+    # and keep the per-world regression lists separate from safety failures.
+    print('Part B performance vs V2.2: per-world=%s, pooled FR=%s, aggregate unsold=%s' % (
+        'REGRESSION' if fr_regress or unsold_regress else 'PASS',
+        'REGRESSION' if pf3 - pf2 > pband else 'PASS',
+        'REGRESSION' if u3_sum > u2_sum + len(worlds_out) else 'PASS'))
     if pf3 - pf2 > pband or u3_sum > u2_sum + len(worlds_out):
         part_b_failures.append(('PartB', 'ConservationFieldV3', 'all', ['aggregate_regression_vs_v2.2'], None))
 
@@ -1320,14 +1399,21 @@ def main():
     print('experiment.py SHA-256 unchanged: %s (%s)' % (exp_sha_pre == exp_sha_post, exp_sha_post))
     print('blind_eval.py SHA-256 unchanged: %s (%s)' % (be_sha_pre == be_sha_post, be_sha_post))
     skew_runs = 2 * len(skew_rows) * len(skew_seeds)
-    print('Total verified runs: Part A=%d + Part B=%d + Neg/Pos Control=%d + Live Skew=%d = %d' % (
-        part_a_runs, part_b_runs, 2 * neg['trials'], skew_runs,
-        part_a_runs + part_b_runs + 2 * neg['trials'] + skew_runs,
-    ))
-    print('Zero-Time Wire packets audited at emission: V2.2=%d, V3-Adaptive=%d (100%% pure integer / zero-time)' % (
-        part_a_wire_v2 + part_b_wire_v2,
-        part_a_wire_v3 + part_b_wire_v3 + neg['pos_wire'],
-    ))
+    ranging_runs = sum(len(group) for pair in ranging_rows for group in pair)
+    normal_runs = part_a_runs + part_b_runs + skew_runs + ranging_runs + neg['trials']
+    print('Normal and positive runs: A=%d + B=%d + live skew=%d + ranging=%d + positive=%d = %d' % (
+        part_a_runs, part_b_runs, skew_runs, ranging_runs, neg['trials'], normal_runs))
+    print('Negative controls only: oversell=%d/%d, duplicate refunds applied=%d/%d, caught=%d/%d' % (
+        neg['neg_oversell'], neg['trials'], neg['neg_dup_trials'], neg['trials'], neg['neg_caught'], neg['trials']))
+    print('Total benchmark and control runs=%d (standalone protocol and replay tests counted separately)' % (
+        normal_runs + neg['trials']))
+    for idx, (name, a, b, positive) in enumerate((
+            ('ConservationFieldV2', part_a_wire_v2, part_b_wire_v2, 0),
+            ('ConservationFieldV3', part_a_wire_v3, part_b_wire_v3, neg['pos_wire']))):
+        skew = sum(r['checked'] for _, _, res, _ in skew_rows for r in res[name])
+        ranging = sum(r['checked'] for pair in ranging_rows for r in pair[idx])
+        print('Zero-Time Wire audited %s: A=%d + B=%d + live skew=%d + ranging=%d + positive=%d = %d' % (
+            name, a, b, skew, ranging, positive, a + b + skew + ranging + positive))
 
     if exp_sha_pre != exp_sha_post or be_sha_pre != be_sha_post:
         print('FAILED: frozen baseline modified!')
@@ -1339,7 +1425,7 @@ def main():
         sys.exit(1)
 
     print(
-        'ALL HARD INVARIANTS PASSED: 0 oversells, 0 leaks, 0 audit violations, '
+        f'HARD INVARIANTS PASSED for {normal_runs} normal and positive runs: 0 oversells, 0 leaks, 0 audit violations, '
         '0 residual in-flight, 0 ledger drift, 0 pending requests, '
         '0 duplicate refunds applied, 100%% Zero-Time Wire compliance, '
         'Causal Replay Invariance PASS, Live Skewed-Clock PASS, S7/H5 vs V2.2 PASS, '

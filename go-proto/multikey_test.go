@@ -1325,3 +1325,307 @@ func TestMultiKeyPerPeerHealingWithDeadPeer(t *testing.T) {
 	t.Logf("per-peer healing with dead C: A.Epoch=%d A.Healing=%v A.Avail=%v A.Sent[B]=%v B.Sent[A]=%v ZeroTimeOK=%d/%d oversell=0 leak=0",
 		sA.Epoch, sA.Healing, sA.Avail, sA.Sent[1], sB.Sent[0], ps.ZeroTimeOK, ps.Captured)
 }
+
+func TestMultiKeyPeerRebootClearsAvailAndKnown(t *testing.T) {
+	c := MKConfig{ID: 0, N: 2, Keys: 2, Initial: []int64{1, 0}}
+	e := newMKEngine(c, newMKLedger(c), 0)
+
+	// Peer 1 (epoch 1) advertises Avail=5 on key 1.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 1, Q: 1,
+		Deltas: []KeyDelta{{KeyID: 1, Avail: 5}},
+	}))
+	if e.peers[1].avail[1] != 5 || !e.peers[1].known[1] {
+		t.Fatalf("expected peer 1 avail[1]=5 known=true, got avail=%d known=%t", e.peers[1].avail[1], e.peers[1].known[1])
+	}
+
+	// Peer 1 reboots into epoch 2 and sends a keepalive without key 1.
+	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 2, Q: 1}))
+	if e.peers[1].avail[1] != 0 || e.peers[1].known[1] {
+		t.Fatalf("stale avail/known survived peer reboot: avail=%d known=%t", e.peers[1].avail[1], e.peers[1].known[1])
+	}
+}
+
+func TestMultiKeyOutOfOrderCoverDoesNotEndHealing(t *testing.T) {
+	c := MKConfig{ID: 0, N: 2, Keys: 3, Initial: []int64{0, 0, 0}}
+	l := newMKLedger(c)
+	l.Epoch = 2
+	e := newMKEngine(c, l, 0)
+	if !e.peers[1].healing {
+		t.Fatal("expected peer 1 to start healing on epoch 2")
+	}
+
+	// Newer frame arrives first: peer 1 has sent 2 keys (Cover=2), delivering key 0.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 1, Q: 10, Echo: 2, Cover: 2,
+		Deltas: []KeyDelta{{KeyID: 0, Sent: 4}},
+	}))
+	if !e.peers[1].healing || e.peers[1].healCoverMax != 2 {
+		t.Fatalf("healing should continue after 1 of 2 keys: healing=%t coverMax=%d", e.peers[1].healing, e.peers[1].healCoverMax)
+	}
+
+	// Older reordered frame arrives with Cover=1: must NOT prematurely end healing.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 1, Q: 5, Echo: 2, Cover: 1,
+		Deltas: []KeyDelta{{KeyID: 0, Sent: 4}},
+	}))
+	if !e.peers[1].healing {
+		t.Fatal("out-of-order smaller Cover frame prematurely ended healing")
+	}
+
+	// Second key arrives: now len(healed)==2 >= healCoverMax==2, healing completes.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 1, Q: 11, Echo: 2, Cover: 2,
+		Deltas: []KeyDelta{{KeyID: 1, Sent: 3}},
+	}))
+	if e.peers[1].healing {
+		t.Fatal("healing did not finish once all Cover keys arrived")
+	}
+}
+
+func TestMultiKeySilentPeerHoldNeedNoDeadlock(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		peer2Keepalive bool
+	}{
+		{"partitioned_peer2", false},
+		{"alive_peer2_never_reports_key2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 3 nodes, 3 keys: node 0 has key 0=1, node 1 has key 1=1, key 2=0 everywhere.
+			// Node 0 queues infeasible {0:1, 2:1}; node 1 queues feasible {0:1, 1:1}.
+			cfgs := []MKConfig{
+				{ID: 0, N: 3, Keys: 3, Initial: []int64{1, 0, 0}},
+				{ID: 1, N: 3, Keys: 3, Initial: []int64{0, 1, 0}},
+				{ID: 2, N: 3, Keys: 3, Initial: []int64{0, 0, 0}},
+			}
+			engs := make([]*mkEngine, 3)
+			for i, c := range cfgs {
+				l := newMKLedger(c)
+				l.Epoch = 1
+				engs[i] = newMKEngine(c, l, 0)
+			}
+			// Initial contact so node 0 sees peer 2 epoch=1 without peer 2 reporting key 2.
+			for _, f := range engs[2].tick() {
+				if int(f.To) != 2 {
+					check(t, engs[f.To].receive(f))
+				}
+			}
+			// Node 0 gets infeasible bundle {0:1, 2:1}; node 1 gets feasible {0:1, 1:1}.
+			engs[0].backlog = append(engs[0].backlog, GroupOrder{1, []Leg{{0, 1}, {2, 1}}})
+			engs[0].need[0], engs[0].need[2] = 1, 1
+			engs[1].backlog = append(engs[1].backlog, GroupOrder{2, []Leg{{0, 1}, {1, 1}}})
+			engs[1].need[0], engs[1].need[1] = 1, 1
+
+			filled := false
+			for range 120 {
+				var frames []MultiKeyFrame
+				frames = append(frames, engs[0].tick()...)
+				frames = append(frames, engs[1].tick()...)
+				if tc.peer2Keepalive {
+					// Peer 2 stays alive answering probes, never reporting key 2.
+					for _, f := range engs[2].tick() {
+						f.Deltas = nil
+						frames = append(frames, f)
+					}
+				}
+				for _, f := range frames {
+					if int(f.To) == 2 && !tc.peer2Keepalive {
+						continue
+					}
+					if int(f.To) == 2 && tc.peer2Keepalive {
+						// Deliver only keepalive/probe header so peer 2 doesn't learn demand for key 2.
+						f.Deltas = nil
+					}
+					check(t, engs[f.To].receive(f))
+				}
+				if engs[1].Orders[2] != nil {
+					filled = true
+					break
+				}
+			}
+			if !filled {
+				t.Fatalf("node 1 feasible bundle deadlocked on node 0 holdNeed (holdNeed=%v, holdSince=%v, p2.missed=%d)",
+					engs[0].holdNeed, engs[0].holdSince, engs[0].peers[2].missedProbes)
+			}
+		})
+	}
+}
+
+// Regression test for RT6: neither replayed stale frames nor half-duplex frames
+// (without echoing node 0's probe) may reset missedProbes and balloon holdTTL()
+// toward mkBackoffMax (2048 ticks).
+func TestMultiKeyRT6StaleAndHalfDuplexDoNotBalloonHoldTTL(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		advancingQ  bool
+	}{
+		{"replayed_stale_frame", false},
+		{"half_duplex_fresh_Q_no_probe_echo", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgs := []MKConfig{
+				{ID: 0, N: 3, Keys: 3, Initial: []int64{1, 0, 0}},
+				{ID: 1, N: 3, Keys: 3, Initial: []int64{0, 1, 0}},
+				{ID: 2, N: 3, Keys: 3, Initial: []int64{0, 0, 0}},
+			}
+			engs := make([]*mkEngine, 3)
+			for i, c := range cfgs {
+				l := newMKLedger(c)
+				l.Epoch = 1
+				engs[i] = newMKEngine(c, l, 0)
+			}
+			// Initial contact from peer 2 (epoch 1) without reporting key 2.
+			initialP2 := MultiKeyFrame{From: 2, To: 0, Epoch: 1, Q: 1, Echo: 1}
+			check(t, engs[0].receive(initialP2))
+			check(t, engs[1].receive(MultiKeyFrame{From: 2, To: 1, Epoch: 1, Q: 1, Echo: 1}))
+
+			// Node 0 queues infeasible {0:1, 2:1}; node 1 queues feasible {0:1, 1:1}.
+			engs[0].backlog = append(engs[0].backlog, GroupOrder{1, []Leg{{0, 1}, {2, 1}}})
+			engs[0].need[0], engs[0].need[2] = 1, 1
+			engs[1].backlog = append(engs[1].backlog, GroupOrder{2, []Leg{{0, 1}, {1, 1}}})
+			engs[1].need[0], engs[1].need[1] = 1, 1
+
+			var maxTTL int64
+			filled := false
+			q := uint64(1)
+			for range 100 {
+				var frames []MultiKeyFrame
+				frames = append(frames, engs[0].tick()...)
+				frames = append(frames, engs[1].tick()...)
+				for _, f := range frames {
+					if int(f.To) == 2 {
+						continue // peer 2 never receives probes (half-duplex / stale replay)
+					}
+					check(t, engs[f.To].receive(f))
+				}
+				if tc.advancingQ {
+					q++
+				}
+				// Flood node 0 with stale or half-duplex frames carrying AQ=0.
+				check(t, engs[0].receive(MultiKeyFrame{From: 2, To: 0, Epoch: 1, Q: q, Echo: 1, AQ: 0}))
+				if ttl := engs[0].holdTTL(); ttl > maxTTL {
+					maxTTL = ttl
+				}
+				if engs[1].Orders[2] != nil {
+					filled = true
+					break
+				}
+			}
+			if !filled {
+				t.Fatalf("RT6 deadlock: node 1 feasible bundle did not fill (missed=%d silent=%v holdTTL=%d backoff=%d)",
+					engs[0].peers[2].missedProbes, engs[0].peerSilent(&engs[0].peers[2]), engs[0].holdTTL(), engs[0].peers[2].backoff)
+			}
+			if !engs[0].peerSilent(&engs[0].peers[2]) {
+				t.Fatalf("RT6: peer 2 not marked silent despite zero probe echoes (missed=%d)", engs[0].peers[2].missedProbes)
+			}
+			if maxTTL > 4*mkBackoffMin {
+				t.Fatalf("RT6: holdTTL ballooned to %d (want <= %d)", maxTTL, 4*mkBackoffMin)
+			}
+		})
+	}
+}
+
+// Regression test for RT7: echoP must be monotonically non-decreasing within an
+// epoch (ignoring reordered older probes) and must reset when the peer reboots
+// into a higher epoch so low probe serials in the new epoch are echoed.
+func TestMultiKeyRT7MonotonicEchoPAndRebootReset(t *testing.T) {
+	c := MKConfig{ID: 0, N: 2, Keys: 2, Initial: []int64{1, 1}}
+	l := newMKLedger(c)
+	l.Epoch = 1
+	e := newMKEngine(c, l, 0)
+
+	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 1, Q: 20, Echo: 1, P: 20}))
+	if e.peers[1].echoP != 20 || !e.peers[1].needEcho {
+		t.Fatalf("expected echoP=20 needEcho=true, got %d %v", e.peers[1].echoP, e.peers[1].needEcho)
+	}
+	// Reordered older probe must not roll back echoP.
+	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 1, Q: 10, Echo: 1, P: 10}))
+	if e.peers[1].echoP != 20 {
+		t.Fatalf("RT7: out-of-order older probe rolled back echoP to %d", e.peers[1].echoP)
+	}
+	frames := e.tick()
+	if len(frames) == 0 || frames[0].AQ != 20 {
+		t.Fatalf("expected emitted AQ=20, got %+v", frames)
+	}
+	// Duplicate / older probe after echo must not re-arm needEcho or regress echoP.
+	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 1, Q: 15, Echo: 1, P: 15}))
+	if e.peers[1].echoP != 20 || e.peers[1].needEcho {
+		t.Fatalf("RT7: stale probe re-armed echo: echoP=%d needEcho=%v", e.peers[1].echoP, e.peers[1].needEcho)
+	}
+	// Peer 1 reboots into Epoch 2 with fresh serial P=1: echoP must reset and echo 1.
+	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 2, Q: 1, Echo: 1, P: 1}))
+	if e.peers[1].echoP != 1 || !e.peers[1].needEcho {
+		t.Fatalf("RT7: reboot did not reset echoP: echoP=%d needEcho=%v", e.peers[1].echoP, e.peers[1].needEcho)
+	}
+	frames = e.tick()
+	if len(frames) == 0 || frames[0].AQ != 1 {
+		t.Fatalf("expected emitted AQ=1 after peer reboot, got %+v", frames)
+	}
+}
+
+// Regression test for RT8: delayed frames from an older peer epoch must never
+// pollute healed/healCoverMax or prematurely terminate healing, and repeated
+// peer crash/reboots must cleanly reset healing progress for the new epoch.
+func TestMultiKeyRT8DelayedOldEpochAndDoubleRebootHealing(t *testing.T) {
+	c := MKConfig{ID: 0, N: 2, Keys: 3, Initial: []int64{0, 0, 0}}
+	l := newMKLedger(c)
+	l.Epoch = 2
+	e := newMKEngine(c, l, 0)
+	if !e.peers[1].healing {
+		t.Fatal("expected peer 1 to start healing on epoch 2")
+	}
+
+	// Peer 1 (epoch 1) delivers 1 of 2 keys.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 1, Q: 1, Echo: 2, Cover: 2,
+		Deltas: []KeyDelta{{KeyID: 0, Sent: 3}},
+	}))
+	if !e.peers[1].healing || e.peers[1].healCoverMax != 2 || len(e.peers[1].healed) != 1 {
+		t.Fatalf("unexpected initial healing state: healing=%v coverMax=%d healed=%d", e.peers[1].healing, e.peers[1].healCoverMax, len(e.peers[1].healed))
+	}
+
+	// Peer 1 crashes and reboots into epoch 2 (Echo=0, hasn't heard node 0 yet).
+	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 2, Q: 1, Echo: 0}))
+	if !e.peers[1].healing || e.peers[1].healCoverMax != 0 || len(e.peers[1].healed) != 0 {
+		t.Fatalf("RT8: peer reboot did not reset heal state: healing=%v coverMax=%d healed=%d", e.peers[1].healing, e.peers[1].healCoverMax, len(e.peers[1].healed))
+	}
+
+	// Delayed frames from older epoch 1 (both with Cover=1 and Cover=0) must NOT
+	// pollute healed or prematurely end healing.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 1, Q: 2, Echo: 2, Cover: 1,
+		Deltas: []KeyDelta{{KeyID: 1, Sent: 2}},
+	}))
+	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 1, Q: 3, Echo: 2, Cover: 0}))
+	if !e.peers[1].healing || e.peers[1].healCoverMax != 0 || len(e.peers[1].healed) != 0 {
+		t.Fatalf("RT8: delayed old-epoch frame polluted/ended healing: healing=%v coverMax=%d healed=%d", e.peers[1].healing, e.peers[1].healCoverMax, len(e.peers[1].healed))
+	}
+
+	// Peer 1 (epoch 2) sends key 1 of Cover=2: key 0 from epoch 1 was cleared, so healing continues.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 2, Q: 2, Echo: 2, Cover: 2,
+		Deltas: []KeyDelta{{KeyID: 1, Sent: 2}},
+	}))
+	if !e.peers[1].healing || e.peers[1].healCoverMax != 2 || len(e.peers[1].healed) != 1 {
+		t.Fatalf("RT8: healing ended prematurely on partial epoch-2 replay: healing=%v coverMax=%d healed=%d", e.peers[1].healing, e.peers[1].healCoverMax, len(e.peers[1].healed))
+	}
+
+	// Second peer reboot into epoch 3: resets healed again and requires full epoch-3 cover.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 3, Q: 1, Echo: 2, Cover: 2,
+		Deltas: []KeyDelta{{KeyID: 0, Sent: 5}},
+	}))
+	if !e.peers[1].healing || e.peers[1].healCoverMax != 2 || len(e.peers[1].healed) != 1 {
+		t.Fatalf("RT8: double reboot did not reset heal state cleanly: healing=%v coverMax=%d healed=%d", e.peers[1].healing, e.peers[1].healCoverMax, len(e.peers[1].healed))
+	}
+
+	// Completing epoch-3 cover finishes healing with updated cumulative Sent.
+	check(t, e.receive(MultiKeyFrame{
+		From: 1, To: 0, Epoch: 3, Q: 2, Echo: 2, Cover: 2,
+		Deltas: []KeyDelta{{KeyID: 1, Sent: 2}},
+	}))
+	if e.peers[1].healing || e.recv[1][0] != 5 || e.recv[1][1] != 2 {
+		t.Fatalf("RT8: epoch-3 cover did not finish healing cleanly: healing=%v recv=%v", e.peers[1].healing, e.recv[1])
+	}
+}

@@ -19,50 +19,64 @@
 (*        where wal_ctr sums ONLY durable WAL counters (never volatile     *)
 (*        recv), ordered by exact lexicographic StampGE(a, b) so reboot    *)
 (*        epoch' = epoch + 1 strictly dominates at arbitrary scale.        *)
-(*   3. Purely Local Per-Edge Flow Control & Local Retransmission:         *)
-(*        Protocol actions inspect ONLY node-local state (unacked_ctrl,    *)
-(*        tx_pkt, wal_sent - obs_recv < EdgeCap) with ZERO artificial      *)
-(*        protocol transfer cap, never reading global InFlight cardinality *)
-(*        or remote variables. Finite model-checking bounds (MaxTotalDem,  *)
-(*        MaxTotalEvents, MaxInFlight, EdgeSentCap) live strictly inside   *)
-(*        WireBufferConstraint (CONSTRAINT) with ZERO protocol-semantic    *)
-(*        predicates. DropPacket touches ONLY InFlight and drops.          *)
-(*        ClientRefund runs concurrently with in-flight packets/transfers  *)
-(*        without reading any ghost/oracle variable.                       *)
+(*   3. Self-Contained Finite Transition Bounds & Pure WF_vars Fairness:   *)
+(*        Protocol decision logic inspects local per-edge state            *)
+(*        (unacked_ctrl, tx_pkt, wal_sent - obs_recv < EdgeCap,            *)
+(*        local_reserve = PendingDem(i)), while finite model-checking      *)
+(*        bounds (MaxTotalDem, MaxTotalEvents, MaxInFlight, EdgeSentCap)   *)
+(*        are enforced directly inside the self-contained Next transition  *)
+(*        relation (with WireBufferBoundsOK verified inside TypeOK and     *)
+(*        zero external TLC CONSTRAINT state-graph pruning).               *)
+(*        LocalRetransmit injects a copy only when tx_pkt is absent from   *)
+(*        the wire and reserves 1 wire slot (Cardinality(InFlight) + 1 <   *)
+(*        MaxInFlight) so duplicate retransmissions never starve forward   *)
+(*        emissions, enabling liveness under pure Weak Fairness WF_vars.   *)
 (*   4. Coupled 2D Complementary Coalescence + Strict-DAG Orientation:     *)
-(*        Resolves [1, 0] + [0, 1] split bottlenecks along a monotone      *)
-(*        zero-clock causal-rank DAG with deterministic ID tie-breaking.   *)
-(*   5. Per-Node / Per-Action Weak Fairness & Conditional Liveness:        *)
-(*        RecordDemand is strictly an unfair environment action. Protocol  *)
-(*        liveness (ConditionalDepletion, EventualQuiescence) holds under  *)
-(*        per-node weak fairness WF_vars(NodeProgress(i)),                 *)
-(*        WF_vars(NodeRetransmit(i)), WF_vars(DeliverCtrlTo(i)), and       *)
-(*        WF_vars(DeliverAckTo(i)), backed by a physical non-circular      *)
-(*        Lyapunov potential (zero artificial fuel caps).                  *)
+(*        Resolves multi-bundle [k, 0] + [0, m] split bottlenecks          *)
+(*        (1 <= Avail(i, d) <= PendingDem(i)) along a monotone zero-clock  *)
+(*        causal-rank DAG with deterministic ID tie-breaking.              *)
+(*   5. Pure WF_vars Per-Node Fairness & Generalized Discrete Lyapunov:    *)
+(*        RecordDemand, ClientRefund, RetryRefundRPC, and faults are       *)
+(*        unfair environment actions under explicit finite budgets. Once   *)
+(*        finite disturbances quiesce, protocol liveness                   *)
+(*        (ConditionalDepletion, EventualQuiescence) holds under pure      *)
+(*        Weak Fairness WF_vars across all 8 per-node obligations          *)
+(*        (NodeProgress(i), NodeRetransmit(i), DeliverCtrlTo(i),           *)
+(*        DeliverAckTo(i)), backed by a generalized discrete Lyapunov      *)
+(*        potential supporting parametric InitQuota with Supply >= 3.      *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS
-    MaxDem,           \* Per-node cumulative bundle demand bound
-    MaxTotalDem,      \* Model-checking CONSTRAINT bound on total cluster demands (dem[1] + dem[2])
-    MaxTotalEvents,   \* Model-checking CONSTRAINT bound on total demands + refunds (dem[1] + dem[2] + refunds)
-    MaxInFlight,      \* Model-checking CONSTRAINT bound on wire buffer set size Cardinality(InFlight)
-    EdgeCap,          \* Local per-(edge, dim) unacknowledged flow-control window
-    EdgeSentCap,      \* Model-checking CONSTRAINT bound on cumulative wal_sent[i][j][d] (never in action guards)
-    MaxDrops,         \* Network packet-loss budget
-    MaxDups,          \* Network duplicate-delivery / RPC-retry budget
-    MaxCrashes,       \* Node crash/reboot budget (wipes RAM recv & echo snapshots)
-    MaxFaults,        \* Unified adversarial fault budget across (drops + dups + crashes)
-    MaxRefunds,       \* Reversible customer [1, 1] bundle refund budget
-    ENABLE_COALESCE,  \* TRUE: 2D complementary coalescence; FALSE: Negative Control A
-    ALLOW_PINGPONG,   \* FALSE: strict causal-rank DAG; TRUE: Negative Control B
-    NAIVE_REFUND      \* FALSE: idempotent applied_refunds set; TRUE: Negative Control C
+    InitQuota1_d1,           \* Initial quota of Node 1 in resource dimension 1
+    InitQuota1_d2,           \* Initial quota of Node 1 in resource dimension 2
+    InitQuota2_d1,           \* Initial quota of Node 2 in resource dimension 1
+    InitQuota2_d2,           \* Initial quota of Node 2 in resource dimension 2
+    MaxDem,                  \* Per-node cumulative bundle demand bound
+    MaxTotalDem,             \* Self-contained environment bound on total cluster demands (dem[1] + dem[2])
+    MaxTotalEvents,          \* Self-contained environment bound on total demands + refunds (dem[1] + dem[2] + refunds)
+    MaxInFlight,             \* Self-contained finite wire-set capacity bound Cardinality(InFlight) <= MaxInFlight (>= 2)
+    EdgeCap,                 \* Local per-(edge, dim) unacknowledged flow-control window
+    EdgeSentCap,             \* Self-contained per-(edge, dim) cumulative wal_sent[i][j][d] finiteness bound
+    MaxDrops,                \* Network packet-loss budget
+    MaxDups,                 \* Network duplicate-delivery / RPC-retry budget
+    MaxCrashes,              \* Node crash/reboot budget (wipes RAM recv & echo snapshots)
+    MaxFaults,               \* Unified adversarial fault budget across (drops + dups + crashes)
+    MaxRefunds,              \* Reversible customer [1, 1] bundle refund budget
+    ENABLE_COALESCE,         \* TRUE: 2D complementary coalescence; FALSE: Negative Control A
+    ALLOW_PINGPONG,          \* FALSE: strict causal-rank DAG; TRUE: Negative Control B
+    DECREMENT_WAL_ON_REFUND, \* FALSE: monotone wal_returned; TRUE: Negative Control C1 (non-monotone wal_consumed -= 1)
+    OMIT_REFUND_DEDUP        \* FALSE: idempotent applied_refunds set; TRUE: Negative Control C2 (missing refund RPC dedup)
 
 ASSUME
+    /\ InitQuota1_d1 \in Nat
+    /\ InitQuota1_d2 \in Nat
+    /\ InitQuota2_d1 \in Nat
+    /\ InitQuota2_d2 \in Nat
     /\ MaxDem \in Nat \ {0}
     /\ MaxTotalDem \in Nat \ {0}
     /\ MaxTotalEvents \in Nat \ {0}
-    /\ MaxInFlight \in Nat \ {0}
+    /\ MaxInFlight \in Nat \ {0, 1}
     /\ EdgeCap \in Nat \ {0}
     /\ EdgeSentCap \in Nat \ {0}
     /\ MaxDrops \in Nat
@@ -72,7 +86,8 @@ ASSUME
     /\ MaxRefunds \in Nat
     /\ ENABLE_COALESCE \in BOOLEAN
     /\ ALLOW_PINGPONG \in BOOLEAN
-    /\ NAIVE_REFUND \in BOOLEAN
+    /\ DECREMENT_WAL_ON_REFUND \in BOOLEAN
+    /\ OMIT_REFUND_DEDUP \in BOOLEAN
 
 Nodes == 1..2
 Dims  == 1..2
@@ -80,12 +95,12 @@ Dims  == 1..2
 Peer(i)     == 3 - i
 OtherDim(d) == 3 - d
 
-\* Node 1 starts with [2, 1] (1 complete bundle + 1 surplus dim-1 unit);
-\* Node 2 starts with [0, 1] (1 complementary dim-2 unit).
-\* Total initial cluster endowment: [2, 2] (two coupled [1, 1] bundles).
+\* Parametric initial 2D quota vector per node (e.g. << <<2, 1>>, <<0, 1>> >> or << <<2, 0>>, <<1, 2>> >>).
 InitQuota ==
     [i \in Nodes |->
-        IF i = 1 THEN <<2, 1>> ELSE <<0, 1>>]
+        IF i = 1
+        THEN <<InitQuota1_d1, InitQuota1_d2>>
+        ELSE <<InitQuota2_d1, InitQuota2_d2>>]
 
 Max(a, b) == IF a >= b THEN a ELSE b
 Min(a, b) == IF a <= b THEN a ELSE b
@@ -173,8 +188,9 @@ SumInFlightGap(d)        ==
 TotalSent ==
     wal_sent[1][2][1] + wal_sent[1][2][2] + wal_sent[2][1][1] + wal_sent[2][1][2]
 
-\* Local unsatisfied [1, 1] bundle demand at node i.
-PendingDem(i)   == Max(0, dem[i] - NetConsumed(i, 1))
+\* Local unsatisfied [1, 1] bundle demand at node i (monotone gross-consumption fulfillment:
+\* refunds return physical stock via wal_returned without resurrecting already-fulfilled customer demand).
+PendingDem(i)   == Max(0, dem[i] - wal_consumed[i][1])
 TotalPendingDem == PendingDem(1) + PendingDem(2)
 
 TotalSupplyAvailable ==
@@ -260,7 +276,11 @@ CrossProductPotential(i, j, d) ==
 -----------------------------------------------------------------------------
 (* Non-Circular Physical Lyapunov Potential Phi(s) \in Nat                 *)
 (* Uses ZERO TransferBound - TotalSent fuel, ZERO MaxDem - dem fuel, and   *)
-(* ZERO artificial repair/fault budgets!                                   *)
+(* ZERO artificial repair/fault budgets. Note on finite-model calibration: *)
+(* the scalar tier weights (10^7, 10^6, 2*10^4, 50, 15, 1) and the 400     *)
+(* stock-utility ceiling in L3_StockMisalignment are calibrated            *)
+(* specifically for this finite 2-node, 2-dimension (2x2) model instance   *)
+(* under WireBufferConstraint rather than an arbitrary-(N, D) closed form. *)
 
 CommittedBal(i, d) ==
     Max(0,
@@ -271,18 +291,17 @@ CommittedBal(i, d) ==
 NodeEventCount(i) ==
     epoch[i] + dem[i] + wal_consumed[i][1] + wal_returned[i][1]
 
-\* Exact durable non-transfer event count of src_node algebraically conserved in packet/echo snapshot.
-SnapshotEventCount(st, d_val, p_val, a_vec, r_vec, src_node) ==
+\* Exact division-free durable non-transfer event count of src_node algebraically conserved in packet/echo snapshot.
+SnapshotEventCount(st, d_val, p_val, a_vec, r_vec, s_vec, src_node) ==
     IF st[1] < 0
     THEN -1
-    ELSE LET wr_snap == (st[4] + (a_vec[1] - r_vec[1]) + (a_vec[2] - r_vec[2])
-                         - InitQuota[src_node][1] - InitQuota[src_node][2]) \div 4
-             wc_snap == (d_val - p_val) + wr_snap
+    ELSE LET wc_snap == d_val - p_val
+             wr_snap == a_vec[1] - r_vec[1] + s_vec[1] + wc_snap - InitQuota[src_node][1]
          IN  st[1] + d_val + wc_snap + wr_snap
 
 ObsEventCount(i, j) ==
     SnapshotEventCount(obs_stamp[i][j], obs_dem[i][j], obs_pend[i][j],
-                       obs_avail[i][j], obs_recv[i][j], j)
+                       obs_avail[i][j], obs_recv[i][j], recv[i][j], j)
 
 EventSyncGap(i, j) ==
     Max(0, NodeEventCount(j) - ObsEventCount(i, j))
@@ -294,7 +313,7 @@ HasStaleAckInFlight(i, j) ==
         /\ m.p_dst = i
         /\ StampGE(m.p_ack_stamp, tx_pkt[i][j].p_stamp)
         /\ \A d \in Dims : m.p_r[d] = wal_sent[i][j][d]
-        /\ SnapshotEventCount(m.p_stamp, m.p_dem, m.p_pend, m.p_a, m.p_r, j) = ObsEventCount(i, j)
+        /\ SnapshotEventCount(m.p_stamp, m.p_dem, m.p_pend, m.p_a, m.p_r, m.p_s, j) = ObsEventCount(i, j)
 
 \* Tier 1: Remaining unconsumed physical supply across Dims + active crash healing barrier.
 L1_UnconsumedSupply ==
@@ -312,22 +331,19 @@ L2_EventSyncLag ==
     + (IF ~unacked_ctrl[2][1] /\ EventSyncGap(2, 1) > 0 THEN 1 ELSE 0)
     + (IF HasStaleAckInFlight(2, 1) THEN 1 ELSE 0)
 
-\* Tier 3: Physical stock alignment with active bundle demand & causal-rank DAG orientation.
+\* Tier 3: Physical stock alignment with active bundle demand & causal-rank DAG orientation
+\* (generalized for arbitrary finite Supply >= 3 and multi-bundle PendingDem(k) >= 2).
 NodeDimStockUtility(k, d) ==
-    LET rk == 2 * dem[k] + k
-        cb == CommittedBal(k, d)
-        u1 == Min(1, cb)
-        u2 == Max(0, cb - 1)
-    IN  IF PendingDem(k) >= 2
-        THEN (30 + rk) * u1 + (15 + rk) * u2
-        ELSE IF PendingDem(k) = 1
-             THEN (30 + rk) * u1 + rk * u2
-             ELSE rk * (u1 + u2)
+    (100 + (2 * dem[k] + k)) * Min(CommittedBal(k, d), PendingDem(k))
+
+MaxStockUtilityCeiling ==
+    4 * MaxDem * (105 + 2 * MaxDem)
 
 L3_StockMisalignment ==
     Max(0,
-        400 - (NodeDimStockUtility(1, 1) + NodeDimStockUtility(1, 2)
-               + NodeDimStockUtility(2, 1) + NodeDimStockUtility(2, 2)))
+        MaxStockUtilityCeiling
+        - (NodeDimStockUtility(1, 1) + NodeDimStockUtility(1, 2)
+           + NodeDimStockUtility(2, 1) + NodeDimStockUtility(2, 2)))
 
 \* Tier 4: Unhealed WAL-to-RAM delivery gap + local-to-wire handshake cascade.
 L4_DeliveryGap ==
@@ -391,9 +407,11 @@ Init ==
 -----------------------------------------------------------------------------
 (* Environment Arrival Transition (Strictly Unfair) *)
 
-\* 1. External customer [1, 1] bundle demand arrival at node i (purely local, unfair).
+\* 1. External customer [1, 1] bundle demand arrival at node i (self-contained finite bounds, unfair).
 RecordDemand(i) ==
     /\ dem[i] < MaxDem
+    /\ dem[1] + dem[2] < MaxTotalDem
+    /\ (dem[1] + dem[2]) + refunds < MaxTotalEvents
     /\ LET j        == Peer(i)
            need_net == \/ healing[i]
                        \/ \E d \in Dims : Avail(i, d) < PendingDem(i) + 1
@@ -445,9 +463,10 @@ ConsumeBundle(i) ==
         oracle_refunded, wal_returned_hist, wal_sent_hist
        >>
 
-\* Helper: purely local per-edge transfer debit + packet emission (never reads InFlight or EdgeSentCap!).
+\* Helper: per-edge transfer debit + packet emission with self-contained EdgeSentCap & MaxInFlight bounds.
 LocalEdgeFlowReady(i, j, d) ==
-    wal_sent[i][j][d] - obs_recv[i][j][d] < EdgeCap
+    /\ wal_sent[i][j][d] - obs_recv[i][j][d] < EdgeCap
+    /\ wal_sent[i][j][d] < EdgeSentCap
 
 ExecuteTransfer(i, j, d) ==
     /\ LocalEdgeFlowReady(i, j, d)
@@ -456,6 +475,7 @@ ExecuteTransfer(i, j, d) ==
            new_stamp == <<epoch[i], IF healing[i] THEN 0 ELSE 1, dem[i], DurableWalCounter(i) + 1>>
            pkt       == MakePacket(i, j, new_s, new_a, PendingDem(i), new_stamp, obs_stamp[i][j], TRUE)
        IN
+       /\ Cardinality(InFlight \cup {pkt}) <= MaxInFlight
        /\ wal_sent'      = [wal_sent EXCEPT ![i][j] = new_s]
        /\ wal_sent_hist' = [wal_sent_hist EXCEPT ![i][j][d] = Max(@, new_s[d])]
        /\ InFlight'      = InFlight \cup {pkt}
@@ -472,7 +492,7 @@ ExecuteTransfer(i, j, d) ==
         wal_consumed_hist, wal_returned_hist
        >>
 
-\* 3. 1D Zero-Clock Causal-Cut Potential Transfer (surplus or idle drain).
+\* 3. 1D Zero-Clock Causal-Cut Potential Transfer (surplus beyond full multi-bundle PendingDem(i) reserve).
 CanCausalTransfer(i, j, d) ==
     /\ i /= j
     /\ ~CanConsumeLocally(i)
@@ -481,7 +501,7 @@ CanCausalTransfer(i, j, d) ==
     /\ PeerHealthyAndSynced(i, j)
     /\ obs_pend[i][j] > 0
     /\ AvailHat(i, j, d) < obs_pend[i][j]
-    /\ LET local_reserve == IF PendingDem(i) > 0 THEN 1 ELSE 0
+    /\ LET local_reserve == PendingDem(i)
        IN  Avail(i, d) - local_reserve >= 1
     /\ CrossProductPotential(i, j, d)
 
@@ -490,7 +510,7 @@ CausalTransfer(i, j, d) ==
     /\ ExecuteTransfer(i, j, d)
 
 \* 4. Coupled 2D Complementary Coalescence Transfer:
-\*    Resolves [1, 0] + [0, 1] split along the strict causal-rank DAG.
+\*    Resolves [k, 0] + [0, m] split (1 <= Avail(i, d) <= PendingDem(i)) along the strict causal-rank DAG.
 \*    When ALLOW_PINGPONG = TRUE (Negative Control B), DAG orientation is removed.
 CanCoalesceTransfer(i, j, d) ==
     /\ ENABLE_COALESCE
@@ -500,7 +520,8 @@ CanCoalesceTransfer(i, j, d) ==
     /\ LocalHealthy(i)
     /\ PeerHealthyAndSynced(i, j)
     /\ LET d2 == OtherDim(d) IN
-       /\ Avail(i, d) = 1
+       /\ Avail(i, d) >= 1
+       /\ Avail(i, d) <= PendingDem(i)
        /\ Avail(i, d2) = 0
        /\ PendingDem(i) > 0
        /\ obs_pend[i][j] > 0
@@ -520,7 +541,7 @@ CoalesceTransfer(i, j, d) ==
 CanOutboundTransfer(i, j) ==
     \E d \in Dims : CanCausalTransfer(i, j, d) \/ CanCoalesceTransfer(i, j, d)
 
-\* 5. Zero-Clock Echo / Anti-Entropy Synchronization Packet Emission (purely local guard).
+\* 5. Zero-Clock Echo / Anti-Entropy Synchronization Packet Emission.
 CanEmitEcho(i, j) ==
     /\ i /= j
     /\ ~CanConsumeLocally(i)
@@ -535,6 +556,7 @@ EmitEcho(i, j) ==
            ref_tx   == MakePacket(i, j, wal_sent[i][j], AvailVec(i), PendingDem(i),
                                   NodeStamp(i), obs_stamp[i][j], TRUE)
        IN
+       /\ Cardinality(InFlight \cup {pkt}) <= MaxInFlight
        /\ InFlight'     = InFlight \cup {pkt}
        /\ dirty_probe'  = [dirty_probe EXCEPT ![i][j] = FALSE]
        /\ need_ack'     = [need_ack EXCEPT ![i][j] = FALSE]
@@ -553,7 +575,9 @@ EmitEcho(i, j) ==
         wal_consumed_hist, wal_returned_hist, wal_sent_hist
        >>
 
-\* 6. Purely Local Retransmission of unacknowledged per-edge packet (NEVER peeks at InFlight!).
+\* 6. Local Retransmission of unacknowledged per-edge packet when absent from wire,
+\*    reserving 1 wire slot (Cardinality(InFlight) + 1 < MaxInFlight) so retransmissions
+\*    never starve forward NodeProgress emissions under pure Weak Fairness WF_vars.
 NeedsLocalRetransmit(i, j) ==
     /\ i /= j
     /\ unacked_ctrl[i][j]
@@ -563,6 +587,8 @@ NeedsLocalRetransmit(i, j) ==
 
 LocalRetransmit(i, j) ==
     /\ NeedsLocalRetransmit(i, j)
+    /\ tx_pkt[i][j] \notin InFlight
+    /\ Cardinality(InFlight) + 1 < MaxInFlight
     /\ InFlight' = InFlight \cup {tx_pkt[i][j]}
     /\ UNCHANGED <<
         wal_consumed, wal_returned, applied_refunds, wal_sent, epoch, dem,
@@ -679,17 +705,23 @@ CrashReboot(i) ==
        >>
 
 \* 11. Concurrent reversible customer refund RPC for refund ID r_id \in 1..MaxRefunds at node i:
-\*     - Allowed concurrently with arbitrary in-flight packets and transfers (zero InFlight peek),
-\*       and never reads OracleNetDispensed or any ghost variable.
+\*     - Allowed concurrently with arbitrary in-flight packets, transfers, and active crash
+\*       recovery (healing[i] = TRUE), with zero InFlight peek and zero ghost/oracle reads.
 \*     - Out-of-order / dropped refund #1 + delivered refund #2 is modeled directly by choosing
 \*       any globally unissued r_id \in 1..MaxRefunds (e.g. r_id = 2 without r_id = 1).
-\*     - Dual-Monotone Protocol (NAIVE_REFUND = FALSE): records r_id in durable applied_refunds[i]
-\*       via set union and sets wal_returned[i][d] = Cardinality(applied_refunds'[i]).
-\*     - Negative Control C (NAIVE_REFUND = TRUE): mutates wal_consumed[i][d] -= 1 without dedup set.
+\*     - Dual-Monotone Idempotent Protocol (DECREMENT_WAL_ON_REFUND = FALSE, OMIT_REFUND_DEDUP = FALSE):
+\*       records r_id in durable applied_refunds[i] via set union and sets monotone
+\*       wal_returned[i][d] = Cardinality(applied_refunds'[i]).
+\*     - Negative Control C1 (DECREMENT_WAL_ON_REFUND = TRUE, OMIT_REFUND_DEDUP = FALSE):
+\*       retains applied_refunds[i] deduplication (preserving NoOversell) but mutates
+\*       wal_consumed[i][d] -= 1 non-monotonically (violating MonotoneWAL / MonotoneLedger).
+\*     - Negative Control C2 (DECREMENT_WAL_ON_REFUND = FALSE, OMIT_REFUND_DEDUP = TRUE):
+\*       retains monotone wal_returned[i][d] += 1 (preserving MonotoneWAL / MonotoneLedger)
+\*       but omits applied_refunds[i] deduplication (violating NoOversell under RetryRefundRPC).
 ClientRefund(i, r_id) ==
     /\ r_id \in 1..MaxRefunds
     /\ refunds < MaxRefunds
-    /\ ~healing[i]
+    /\ (dem[1] + dem[2]) + refunds < MaxTotalEvents
     /\ \A k \in Nodes : r_id \notin issued_refunds[k]
     /\ \A d \in Dims : wal_consumed[i][d] - wal_returned[i][d] >= 1
     /\ LET j      == Peer(i)
@@ -699,18 +731,28 @@ ClientRefund(i, r_id) ==
        /\ issued_refunds'  = [issued_refunds EXCEPT ![i] = @ \cup {r_id}]
        /\ oracle_refunded' = [oracle_refunded EXCEPT ![i] =
                                [d \in Dims |-> oracle_refunded[i][d] + 1]]
-       /\ IF ~NAIVE_REFUND
-          THEN LET new_app == applied_refunds[i] \cup {r_id}
-                   new_ret == [d \in Dims |-> Cardinality(new_app)]
-               IN
-               /\ applied_refunds'   = [applied_refunds EXCEPT ![i] = new_app]
-               /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
-               /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
-                                         [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
-               /\ UNCHANGED <<wal_consumed, wal_consumed_hist>>
-          ELSE /\ wal_consumed' = [wal_consumed EXCEPT ![i] =
-                                    [d \in Dims |-> wal_consumed[i][d] - 1]]
-               /\ UNCHANGED <<applied_refunds, wal_consumed_hist, wal_returned, wal_returned_hist>>
+       /\ IF ~DECREMENT_WAL_ON_REFUND
+          THEN IF ~OMIT_REFUND_DEDUP
+               THEN LET new_app == applied_refunds[i] \cup {r_id}
+                        new_ret == [d \in Dims |-> Cardinality(new_app)]
+                    IN
+                    /\ applied_refunds'   = [applied_refunds EXCEPT ![i] = new_app]
+                    /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
+                    /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
+                                              [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
+                    /\ UNCHANGED <<wal_consumed, wal_consumed_hist>>
+               ELSE LET new_ret == [d \in Dims |-> wal_returned[i][d] + 1]
+                    IN
+                    /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
+                    /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
+                                              [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
+                    /\ UNCHANGED <<applied_refunds, wal_consumed, wal_consumed_hist>>
+          ELSE /\ applied_refunds' = IF ~OMIT_REFUND_DEDUP
+                                     THEN [applied_refunds EXCEPT ![i] = @ \cup {r_id}]
+                                     ELSE applied_refunds
+               /\ wal_consumed'    = [wal_consumed EXCEPT ![i] =
+                                       [d \in Dims |-> wal_consumed[i][d] - 1]]
+               /\ UNCHANGED <<wal_consumed_hist, wal_returned, wal_returned_hist>>
        /\ dirty_probe'     = IF need_p
                              THEN [dirty_probe EXCEPT ![i][j] = TRUE]
                              ELSE dirty_probe
@@ -722,33 +764,49 @@ ClientRefund(i, r_id) ==
         oracle_dispensed, wal_sent_hist
        >>
 
-\* 12. Duplicate / retried client refund RPC for an already-issued r_id \in issued_refunds[i]:
-\*     - Dual-Monotone Protocol (NAIVE_REFUND = FALSE): applied_refunds[i] \cup {r_id} = applied_refunds[i]
-\*       is an exact idempotent no-op (even when r_id = 2 was applied without r_id = 1).
-\*     - Negative Control C (NAIVE_REFUND = TRUE): lacks applied_refunds dedup and decrements
-\*       wal_consumed[i][d] -= 1 a second time whenever wal_consumed >= 1, causing oversell!
+\* 12. Duplicate / retried client refund RPC for an already-issued r_id \in issued_refunds[i]
+\*     (allowed concurrently with active crash recovery healing[i] = TRUE):
+\*     - When OMIT_REFUND_DEDUP = FALSE: r_id \in applied_refunds[i] makes the retry an exact
+\*       idempotent no-op (even under DECREMENT_WAL_ON_REFUND = TRUE or out-of-order r_id = 2).
+\*     - Negative Control C2 (DECREMENT_WAL_ON_REFUND = FALSE, OMIT_REFUND_DEDUP = TRUE):
+\*       monotonically increments wal_returned[i][d] += 1 a second time without deduplication,
+\*       causing double-refund oversell (NoOversell violation) with zero MonotoneWAL regression.
 RetryRefundRPC(i, r_id) ==
     /\ r_id \in issued_refunds[i]
     /\ dups < MaxDups
     /\ TotalFaults < MaxFaults
-    /\ ~healing[i]
     /\ dups' = dups + 1
-    /\ IF ~NAIVE_REFUND
-       THEN LET new_app == applied_refunds[i] \cup {r_id}
-                new_ret == [d \in Dims |-> Cardinality(new_app)]
-            IN
-            /\ applied_refunds'   = [applied_refunds EXCEPT ![i] = new_app]
-            /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
-            /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
-                                      [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
-            /\ UNCHANGED <<wal_consumed, wal_consumed_hist, dirty_probe>>
-       ELSE IF \A d \in Dims : wal_consumed[i][d] >= 1
-            THEN /\ wal_consumed' = [wal_consumed EXCEPT ![i] =
-                                      [d \in Dims |-> wal_consumed[i][d] - 1]]
-                 /\ dirty_probe'  = [dirty_probe EXCEPT ![i][Peer(i)] = TRUE]
-                 /\ UNCHANGED <<applied_refunds, wal_consumed_hist, wal_returned, wal_returned_hist>>
+    /\ IF ~OMIT_REFUND_DEDUP
+       THEN IF ~DECREMENT_WAL_ON_REFUND
+            THEN LET new_app == applied_refunds[i] \cup {r_id}
+                     new_ret == [d \in Dims |-> Cardinality(new_app)]
+                 IN
+                 /\ applied_refunds'   = [applied_refunds EXCEPT ![i] = new_app]
+                 /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
+                 /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
+                                           [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
+                 /\ UNCHANGED <<wal_consumed, wal_consumed_hist, dirty_probe>>
             ELSE UNCHANGED <<applied_refunds, wal_consumed, wal_consumed_hist,
                              wal_returned, wal_returned_hist, dirty_probe>>
+       ELSE IF ~DECREMENT_WAL_ON_REFUND
+            THEN LET j       == Peer(i)
+                     new_ret == [d \in Dims |-> wal_returned[i][d] + 1]
+                     need_p  == obs_pend[i][j] > 0 \/ obs_healing[i][j]
+                 IN
+                 /\ wal_returned'      = [wal_returned EXCEPT ![i] = new_ret]
+                 /\ wal_returned_hist' = [wal_returned_hist EXCEPT ![i] =
+                                           [d \in Dims |-> Max(wal_returned_hist[i][d], new_ret[d])]]
+                 /\ dirty_probe'       = IF need_p
+                                         THEN [dirty_probe EXCEPT ![i][j] = TRUE]
+                                         ELSE dirty_probe
+                 /\ UNCHANGED <<applied_refunds, wal_consumed, wal_consumed_hist>>
+            ELSE IF \A d \in Dims : wal_consumed[i][d] >= 1
+                 THEN /\ wal_consumed' = [wal_consumed EXCEPT ![i] =
+                                           [d \in Dims |-> wal_consumed[i][d] - 1]]
+                      /\ dirty_probe'  = [dirty_probe EXCEPT ![i][Peer(i)] = TRUE]
+                      /\ UNCHANGED <<applied_refunds, wal_consumed_hist, wal_returned, wal_returned_hist>>
+                 ELSE UNCHANGED <<applied_refunds, wal_consumed, wal_consumed_hist,
+                                  wal_returned, wal_returned_hist, dirty_probe>>
     /\ UNCHANGED <<
         wal_sent, epoch, dem, issued_refunds,
         recv, healing, obs_avail, obs_recv, obs_dem,
@@ -758,22 +816,21 @@ RetryRefundRPC(i, r_id) ==
        >>
 
 -----------------------------------------------------------------------------
-(* Model-Checking State-Space Finiteness Constraint, Stuttering & Fairness *)
+(* Self-Contained State-Space Bounds Invariant, Stuttering & Pure WF Fairness *)
 
-\* Explicit TLC model-checking state-space finiteness CONSTRAINT (NEVER read by any protocol action guard!):
-\* Contains strictly pure event-count and set-cardinality finiteness bounds with ZERO protocol-semantic
-\* predicates (zero references to unacked_ctrl, tx_pkt, obs_stamp, obs_recv, recv, epoch, or NodeStamp):
+\* Self-contained state-space finiteness bounds enforced directly by Next action guards
+\* and verified inside TypeOK (zero external TLC CONSTRAINT pruning):
 \*   1. dem[1] + dem[2] <= MaxTotalDem               (environment demand arrival count bound)
 \*   2. (dem[1] + dem[2]) + refunds <= MaxTotalEvents (environment demand + refund event count bound)
 \*   3. Cardinality(InFlight) <= MaxInFlight         (asynchronous wire set cardinality bound)
 \*   4. wal_sent[i][j][d] <= EdgeSentCap             (per-(edge, dim) cumulative transfer finiteness bound)
-WireBufferConstraint ==
+WireBufferBoundsOK ==
     /\ dem[1] + dem[2] <= MaxTotalDem
     /\ (dem[1] + dem[2]) + refunds <= MaxTotalEvents
     /\ Cardinality(InFlight) <= MaxInFlight
     /\ \A i, j \in Nodes, d \in Dims : wal_sent[i][j][d] <= EdgeSentCap
 
-\* Per-node / per-action protocol transition relations for honest per-node weak fairness.
+\* Per-node / per-action protocol transition relations for honest per-node fairness.
 NodeProgress(i) ==
     \/ ConsumeBundle(i)
     \/ \E d \in Dims : CausalTransfer(i, Peer(i), d)
@@ -831,7 +888,11 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Honest Per-Node / Per-Action Weak Fairness (RecordDemand, ClientRefund, and Faults EXCLUDED!).
+\* Pure Weak Fairness WF_vars across all 8 per-node protocol obligations (RecordDemand, ClientRefund,
+\* RetryRefundRPC, and Faults EXCLUDED!). Because finite bounds are folded directly into Next and
+\* LocalRetransmit reserves 1 wire slot (tx_pkt \notin InFlight /\ Cardinality(InFlight) + 1 < MaxInFlight),
+\* duplicate retransmissions never fill the last wire slot or starve forward NodeProgress emissions,
+\* so FairSpec requires zero Strong Fairness SF_vars assumptions.
 Fairness ==
     /\ \A i \in Nodes : WF_vars(NodeProgress(i))
     /\ \A i \in Nodes : WF_vars(NodeRetransmit(i))
@@ -843,7 +904,7 @@ FairSpec == Spec /\ Fairness
 -----------------------------------------------------------------------------
 (* Safety Invariants *)
 
-MaxCounterBound == TotalInit(1) + MaxRefunds + MaxDups + 2
+MaxCounterBound == Max(MaxDem, Max(TotalInit(1), TotalInit(2))) + MaxRefunds + MaxDups + 2
 
 ValidStampType(st) ==
     /\ st[1] \in (-1)..MaxCrashes
@@ -860,7 +921,7 @@ ValidPacketType(m) ==
         /\ m.p_r[d] \in Nat
         /\ m.p_a[d] \in (-MaxCounterBound)..MaxCounterBound
     /\ m.p_dem \in 0..MaxDem
-    /\ m.p_pend \in 0..MaxDem
+    /\ m.p_pend \in 0..MaxCounterBound
     /\ m.p_heal \in BOOLEAN
     /\ m.p_req_ack \in BOOLEAN
     /\ ValidStampType(m.p_stamp)
@@ -881,7 +942,7 @@ TypeOK ==
             /\ Avail(i, d) \in (-MaxCounterBound)..MaxCounterBound
     /\ \A i, j \in Nodes :
         /\ obs_dem[i][j] \in 0..MaxDem
-        /\ obs_pend[i][j] \in 0..MaxDem
+        /\ obs_pend[i][j] \in 0..MaxCounterBound
         /\ obs_healing[i][j] \in BOOLEAN
         /\ ValidStampType(obs_stamp[i][j])
         /\ dirty_probe[i][j] \in BOOLEAN
@@ -897,6 +958,7 @@ TypeOK ==
     /\ crashes \in 0..MaxCrashes
     /\ TotalFaults <= MaxFaults
     /\ refunds \in 0..MaxRefunds
+    /\ WireBufferBoundsOK
 
 NoOversell ==
     \A d \in Dims :
@@ -918,7 +980,8 @@ ValidRefundBound ==
     \A i \in Nodes, d \in Dims :
         /\ 0 <= wal_returned[i][d]
         /\ wal_returned[i][d] <= wal_consumed[i][d]
-        /\ (~NAIVE_REFUND) => (wal_returned[i][d] = Cardinality(applied_refunds[i]))
+        /\ (~DECREMENT_WAL_ON_REFUND /\ ~OMIT_REFUND_DEDUP)
+               => (wal_returned[i][d] = Cardinality(applied_refunds[i]))
 
 MonotoneWAL ==
     /\ \A i \in Nodes, d \in Dims :
@@ -929,6 +992,12 @@ MonotoneWAL ==
 
 \* Under strict causal-rank DAG orientation (~ALLOW_PINGPONG), healthy demanding nodes
 \* never simultaneously surrender their complementary units into opposite in-flight swaps.
+\* Note on model dynamics under InitQuota = << <<2, 1>>, <<0, 1>> >>:
+\*   Under serial 1-packet delivery (MaxInFlight = 1), delivering [1, 0] to Node 2 yields
+\*   [1, 1] where CanConsumeLocally(2) immediately preempts CanCoalesceTransfer; hence the
+\*   [1, 0] <-> [0, 1] chiral swap arises specifically via simultaneous opposite in-flight
+\*   transfers (MaxInFlight >= 2), after which monotone wal_sent diverges toward the
+\*   self-contained EdgeSentCap finiteness bound rather than forming a cap-free deadlock.
 NoChiralPingPong ==
     (~healing[1] /\ ~healing[2] /\ PendingDem(1) > 0 /\ PendingDem(2) > 0) =>
         ~\E d \in Dims :
@@ -993,13 +1062,17 @@ QuiescentState ==
             /\ recv[i][j][d] = wal_sent[j][i][d]
             /\ obs_recv[i][j][d] = wal_sent[i][j][d]
 
-\* Conditional Liveness 1: Whenever unsatisfied demand exists alongside available cluster
-\* supply across all dimensions, demand is eventually satisfied or supply is exhausted.
+\* Conditional Liveness 1 (under finite disturbance budgets MaxDem/MaxTotalDem,
+\* MaxRefunds/MaxTotalEvents, MaxFaults and per-node FairSpec protocol fairness):
+\* Whenever unsatisfied demand exists alongside available cluster supply across all
+\* dimensions, demand is eventually satisfied or supply is exhausted.
 ConditionalDepletion ==
     (TotalPendingDem > 0 /\ TotalSupplyAvailable)
         ~> (TotalPendingDem = 0 \/ TotalSupplyExhausted)
 
-\* Conditional Liveness 2: Once finite disturbances cease, the protocol eventually reaches
+\* Conditional Liveness 2 (under finite disturbance budgets MaxDem/MaxTotalDem,
+\* MaxRefunds/MaxTotalEvents, MaxFaults and per-node FairSpec protocol fairness):
+\* Once finite unfair environment/fault events cease, the protocol eventually reaches
 \* and remains in a quiescent state with all channels drained, no healing nodes stuck,
 \* and no pending satisfiable demand.
 EventualQuiescence ==

@@ -381,3 +381,39 @@ func TestWALGroupCommitFullFsync(t *testing.T) {
 		t.Fatal("group commit did not raise throughput under F_FULLFSYNC")
 	}
 }
+
+// Replaying an old packet with H=1 or A<0 and R<Sent must not emit replies
+// after its first delivery; only a fresh (Epoch, Q) or new probe triggers replay.
+func TestUDPReplayNoAmplification(t *testing.T) {
+	root := scratch(t)
+	n0 := start(t, Config{ID: 0, N: 2, Initial: 20, Mode: ModeGroupCommit, Dir: filepath.Join(root, "0")})
+	n1 := start(t, Config{ID: 1, N: 2, Initial: 20, Mode: ModeGroupCommit, Dir: filepath.Join(root, "1")})
+
+	_, err := n0.Transfer(1, 5)
+	check(t, err)
+	old := Packet{Tag: ST, From: 1, To: 0, Epoch: 1, Q: 1, P: 1, R: 0, A: -5, H: 1}
+	first, err := n0.Receive(old)
+	check(t, err)
+	if len(first) != 1 {
+		t.Fatalf("first delivery should trigger one reply, got %d", len(first))
+	}
+	for i := range 10 {
+		out, err := n0.Receive(old)
+		check(t, err)
+		if len(out) != 0 {
+			t.Fatalf("duplicate replay %d amplified into %d packets", i, len(out))
+		}
+	}
+	// A fresh reboot packet (Epoch 2) still triggers replay and heals node 1.
+	rebooted := Packet{Tag: ST, From: 1, To: 0, Epoch: 2, Q: 1, P: 2, R: 0, A: -5, H: 1}
+	healed, err := n0.Receive(rebooted)
+	check(t, err)
+	if len(healed) != 1 || healed[0].S != 5 {
+		t.Fatalf("fresh reboot packet failed to trigger healing replay: %+v", healed)
+	}
+	_, err = n1.Receive(healed[0])
+	check(t, err)
+	if s1 := state(t, n1); s1.Recv[0] != 5 {
+		t.Fatalf("peer did not heal from replay: %+v", s1)
+	}
+}

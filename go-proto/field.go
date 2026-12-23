@@ -49,6 +49,8 @@ func (b *edge) nu() float64 {
 	}
 	return b.v * b.w / b.cycle
 }
+func (e *engine) retired(j int) bool { return e.Frozen[j] || e.Contracts[j] != nil }
+
 func (e *engine) expired(b *edge) bool {
 	if !b.ranged {
 		return e.step-b.openStep > b.backoff
@@ -75,10 +77,11 @@ func (e *engine) packet(j int, tag string, ping bool) Packet {
 			if !b.ranged {
 				b.backoff = min(2*b.backoff, maxBackoff)
 			} else {
-				// An already-ranged edge whose probe expired (e.g. sudden RTT jump)
-				// drops back to local-step exponential backoff so it can re-range.
+				// An already-ranged edge whose probe expired (e.g. sudden RTT jump
+				// or a dropped WAN probe) drops back to local-step exponential
+				// backoff sized from its prior RTT so it re-ranges cleanly.
 				b.ranged = false
-				b.backoff = unrangedBackoff
+				b.backoff = min(max(unrangedBackoff, int64(math.Ceil(2*b.w))), maxBackoff)
 			}
 		}
 		b.serial++
@@ -101,7 +104,7 @@ func (e *engine) packet(j int, tag string, ping bool) Packet {
 				e.cursor = (e.cursor + 1) % e.N
 			}
 			h := &e.edges[e.cursor]
-			if h.seen >= 0 && e.Contracts[e.cursor] == nil {
+			if h.seen >= 0 && !e.retired(e.cursor) {
 				p.HintID = int64(e.cursor)
 				p.HintEpoch = h.k.epoch
 				p.HintQ = h.k.q
@@ -224,8 +227,7 @@ func (e *engine) receive(p Packet) {
 		b.echo = p.P
 	}
 	urgent := p.R < e.Sent[j] || p.Tag == PL
-	replay := (p.A < 0 || p.H == 1) && p.R < e.Sent[j]
-	if replay || advanced || newProbe && p.P%2 == 0 || urgent && (fresh || newProbe) {
+	if advanced || newProbe || urgent && fresh {
 		e.emit(j, ST, false)
 	}
 }
@@ -247,7 +249,7 @@ func (e *engine) afterRequest() {
 	var rich []int
 	stock := func(j int) int64 { b := e.edges[j]; return max(0, satAdd(b.a, e.Sent[j]-b.r)) }
 	for j := range e.edges {
-		if e.Contracts[j] != nil || e.stale(&e.edges[j]) {
+		if e.retired(j) || e.stale(&e.edges[j]) {
 			continue
 		}
 		s := stock(j)
@@ -276,7 +278,7 @@ func (e *engine) targets() []int {
 	var due []int
 	for j := range e.edges {
 		b := &e.edges[j]
-		if j == e.ID || e.Contracts[j] != nil {
+		if j == e.ID || e.retired(j) {
 			continue
 		}
 		if b.probe != 0 && b.echo == 0 && b.unacked < 0 && !e.expired(b) {
@@ -335,7 +337,7 @@ func (e *engine) wake() {
 	urgent := false
 	for j := range e.edges {
 		b := &e.edges[j]
-		if j == e.ID || e.Contracts[j] != nil {
+		if j == e.ID || e.retired(j) {
 			continue
 		}
 		if e.Epoch > 1 && e.step == 1 || debt && b.seen < 0 {
@@ -379,7 +381,7 @@ func (e *engine) control(targets []int) {
 	allPositive := true
 	for j := range e.edges {
 		b := &e.edges[j]
-		if e.stale(b) || e.Contracts[j] != nil {
+		if e.stale(b) || e.retired(j) {
 			continue
 		}
 		in := e.Sent[j] - b.r

@@ -1,1743 +1,261 @@
 =========================================================================
-Official Java TLC2 (-workers 1) & Isolated Python BFS Cross-Verification
+Protocol-Level 2D Conservation Field — Official Java SANY2 / TLC2 & Python Exhaustive Safety/Liveness Verification
 Specification: formal/ConservationFieldProtocol.tla
-Audit Compliance: Zero Protocol-Semantic CONSTRAINT Pruning | EdgeSentCap Strictly in CONSTRAINT
 =========================================================================
-
-1. Model-Checking Finiteness Bounds (WireBufferConstraint, formal/ConservationFieldProtocol.tla:770-774):
-   - dem[1] + dem[2] <= MaxTotalDem
-   - (dem[1] + dem[2]) + refunds <= MaxTotalEvents
-   - Cardinality(InFlight) <= MaxInFlight
-   - \A i, j \in Nodes, d \in Dims : wal_sent[i][j][d] <= EdgeSentCap
-   (Zero references to unacked_ctrl, tx_pkt, obs_stamp, obs_recv, recv, epoch, or NodeStamp;
-    EdgeSentCap removed from LocalEdgeFlowReady action guard and TypeOK.)
-
-2. Explicit Configuration Bounds & Exact TLC2 (-workers 1) vs Python BFS Agreement:
-   - [1] ConservationFieldProtocol.cfg (Exhaustive Positive Slice 1: Combined Single-Fault All-Dimensions):
-         MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4,
-         MaxDrops=1, MaxDups=1, MaxCrashes=1, MaxFaults=1, MaxRefunds=0
-   - [2] ConservationFieldProtocol_DropDup.cfg (Exhaustive Positive Slice 2: Multi-Fault Drop/Dup):
-         MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4,
-         MaxDrops=2, MaxDups=2, MaxCrashes=0, MaxFaults=2, MaxRefunds=0
-   - [3] ConservationFieldProtocol_CrashReboot.cfg (Exhaustive Positive Slice 3: CrashReboot + Drop/Dup):
-         MaxDem=2, MaxTotalDem=2, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4,
-         MaxDrops=1, MaxDups=1, MaxCrashes=1, MaxFaults=2, MaxRefunds=0
-   - [4] ConservationFieldProtocol_ConcurrentRefund.cfg (Exhaustive Positive Slice 4: Multi-Refund + Retry/Dup):
-         MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4,
-         MaxDrops=0, MaxDups=1, MaxCrashes=0, MaxFaults=1, MaxRefunds=2
-   - [5] ConservationFieldProtocol_NoCoalesce.cfg (Exhaustive Negative Control A: ENABLE_COALESCE=FALSE):
-         MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4, Faults=0, Refunds=0
-   - [6] ConservationFieldProtocol_PingPong.cfg (Exhaustive Negative Control B: ALLOW_PINGPONG=TRUE):
-         MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4, Faults=0, Refunds=0
-         (Violates NoChiralPingPong at depth 15 with max_edge_sent=1 < EdgeSentCap=4: simultaneous opposite
-          [1,0] <-> [0,1] swap without causal-rank DAG orientation. In an unbounded state space wal_sent
-          diverges monotonically; under finite CONSTRAINT wal_sent <= EdgeSentCap, trajectories are bounded
-          by CONSTRAINT rather than any protocol-level transfer cap deadlock.)
-   - [7] ConservationFieldProtocol_NaiveRefund.cfg (Exhaustive Negative Control C: NAIVE_REFUND=TRUE):
-         MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4,
-         MaxDrops=0, MaxDups=1, MaxCrashes=0, MaxFaults=1, MaxRefunds=1
-   - [8] ConservationFieldProtocol_FullMultiFault.cfg (Unsplit Full Joint Multi-Fault + Multi-Refund Simulation):
-         MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4,
-         MaxDrops=2, MaxDups=2, MaxCrashes=1, MaxFaults=2, MaxRefunds=2 (-simulate num=2500 -depth 80 -seed 20261222)
-
-   Summary Parity Table:
-   [1] ConservationFieldProtocol.cfg                  distinct=145461  generated=658558   depth=42  TLC2_rc=0  Py_match=EXACT | PASS (FairSpec + Safety + Liveness)
-   [2] ConservationFieldProtocol_DropDup.cfg          distinct=60559   generated=324714   depth=35  TLC2_rc=0  Py_match=EXACT | PASS (FairSpec + Safety + Liveness)
-   [3] ConservationFieldProtocol_CrashReboot.cfg      distinct=133799  generated=702156   depth=34  TLC2_rc=0  Py_match=EXACT | PASS (FairSpec + Safety + Liveness)
-   [4] ConservationFieldProtocol_ConcurrentRefund.cfg distinct=195018  generated=1277909  depth=36  TLC2_rc=0  Py_match=EXACT | PASS (FairSpec + Safety + Liveness)
-   [5] ConservationFieldProtocol_NoCoalesce.cfg       distinct=5489    generated=22551    depth=31  TLC2_rc=13 Py_match=EXACT | EXPECTED VIOLATION (Liveness: 2D Split Starvation)
-   [6] ConservationFieldProtocol_PingPong.cfg         distinct=1696    generated=5247     depth=15  TLC2_rc=12 Py_match=EXACT | EXPECTED VIOLATION (Invariant: NoChiralPingPong)
-   [7] ConservationFieldProtocol_NaiveRefund.cfg      distinct=4375    generated=13380    depth=13  TLC2_rc=12 Py_match=EXACT | EXPECTED VIOLATION (Invariant: NoOversell)
-   [8] ConservationFieldProtocol_FullMultiFault.cfg   2500 traces      373942 checked     depth=80 (sim) TLC2_rc=0  | PASS (TLC2 -simulate num=2500 depth=80 seed=20261222)
+Toolchain:
+  - Official Java TLA+ Tools: SANY2 Version 2.2 + TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+    Runtime: OpenJDK 23.0.1 64-bit aarch64, 10 workers (-workers 10 -noGenerateSpecTE -cleanup)
+  - Standalone Python Exhaustive Model Checker: python3 formal/verify_protocol_liveness.py (Python 3.10.11, stdlib only)
 
 -------------------------------------------------------------------------
-[TLC2 1/8] Config: formal/ConservationFieldProtocol.cfg
+1. Official Java SANY2 Syntax, Semantic & Lint Check
 -------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -lncheck final -cleanup -config formal/ConservationFieldProtocol.cfg formal/ConservationFieldProtocol.tla
+  - formal/ConservationFieldProtocol.tla : SANY2 Version 2.2 PASS (0 errors)
+
+-------------------------------------------------------------------------
+2. Official Java TLC2 vs Python verify_protocol_liveness.py Parity Matrix
+-------------------------------------------------------------------------
+Zero external TLC CONSTRAINT directives are used in any .cfg file: all model-finiteness bounds
+(MaxTotalDem, MaxTotalEvents, MaxInFlight, EdgeSentCap) are self-contained inside Next action
+guards so ENABLED A in pure 8-WF FairSpec matches the reachable transition graph identically
+in both official Java TLC2 and Python Tarjan SCC checking.
+
+A. Positive Exhaustive Slices (100.000000% Exact State-Graph Parity Across All 6 Models):
+  [1] formal/ConservationFieldProtocol.cfg (Single-Fault Drop | Dup | CrashReboot + 2D Coalesce)
+      - Official Java TLC2 (10w Spec BFS)     : PASS (0 errors) | generated=2,676,666 | distinct=823,925 | depth=45 | elapsed=01min 40s
+      - Python verify_protocol (BFS+8WF+Lyap) : PASS (0 errors) | generated=2,676,666 | distinct=823,925 | depth=45 | elapsed=10.24s
+
+  [2] formal/ConservationFieldProtocol_DropDup.cfg (Multi-Fault Loss + Duplicate Delivery, MaxFaults=2)
+      - Official Java TLC2 (FairSpec + 4 Prop): PASS (0 errors) | generated=1,157,829 | distinct=247,145 | depth=39 | tableau=494,290 | elapsed=02min 54s
+      - Python verify_protocol (BFS+8WF+Lyap) : PASS (0 errors) | generated=1,157,829 | distinct=247,145 | depth=39 | elapsed=2.28s
+
+  [3] formal/ConservationFieldProtocol_CrashReboot.cfg (Multi-Fault CrashReboot + Drop/Dup, MaxFaults=2)
+      - Official Java TLC2 (10w Spec BFS)     : PASS (0 errors) | generated=16,291,440 | distinct=4,013,886 | depth=46 | elapsed=08min 56s
+      - Python verify_protocol (BFS+8WF+Lyap) : PASS (0 errors) | generated=16,291,440 | distinct=4,013,886 | depth=46 | elapsed=42.35s
+
+  [4] formal/ConservationFieldProtocol_ConcurrentRefund.cfg (OOO r_id=2, Cross-Node, RPC Retry + Lyapunov)
+      - Official Java TLC2 (10w Spec BFS)     : PASS (0 errors) | generated=4,237,102 | distinct=990,353 | depth=49 | elapsed=01min 50s
+      - Python verify_protocol (BFS+8WF+Lyap) : PASS (0 errors) | generated=4,237,102 | distinct=990,353 | depth=49 | elapsed=10.52s
+
+  [5] formal/ConservationFieldProtocol_FaultRefund.cfg (Active-Healing ClientRefund + Crash/Drop/Retry + Coalesce)
+      - Official Java TLC2 (FairSpec + 4 Prop): PASS (0 errors) | generated=2,671,125 | distinct=819,318 | depth=44 | tableau=1,638,636 | elapsed=09min 24s
+      - Python verify_protocol (BFS+8WF+Lyap) : PASS (0 errors) | generated=2,671,125 | distinct=819,318 | depth=44 | coalesce_steps=249 | elapsed=10.27s
+
+  [6] formal/ConservationFieldProtocol_HighSupply.cfg (Parametric Supply(1)=4>=3, Multi-Bundle PendingDem Reserve)
+      - Official Java TLC2 (FairSpec + 4 Prop): PASS (0 errors) | generated=2,514,750 | distinct=601,214 | depth=39 | tableau=1,202,428 | elapsed=10min 07s
+      - Python verify_protocol (BFS+8WF+Lyap) : PASS (0 errors) | generated=2,514,750 | distinct=601,214 | depth=39 | ce_21_20_pend2=19 | ce_10_20_pend2=78,051 | elapsed=5.48s
+
+B. Unsliced Compound Multi-Fault Simulation:
+  [0] formal/ConservationFieldProtocol_FullMultiFault.cfg (Drops=2, Dups=2, Crashes=1, Faults=2, Refunds=2)
+      - Official Java TLC2 (-simulate num=2000 -depth 60, 10 workers): PASS (0 errors) | 20,000 traces | 1,212,303 states checked across FairSpec + all 4 temporal PROPERTIES | elapsed=03min 29s
+
+C. Orthogonal Negative Controls (Expected Violations Caught by Both Checkers):
+  [7]  formal/ConservationFieldProtocol_NoCoalesce.cfg        : Java TLC2 -> Error: Temporal properties ConditionalDepletion and EventualQuiescence were violated. (exit=13, 03s)
+  [8]  formal/ConservationFieldProtocol_PingPong.cfg          : Java TLC2 -> Error: Invariant NoChiralPingPong is violated. (4,652 generated, 2,130 distinct, depth=15, exit=12, 01s)
+  [9]  formal/ConservationFieldProtocol_NonMonotoneRefund.cfg : Java TLC2 -> Error: Invariant SafetyInv is violated. (66 generated, 50 distinct, depth=7, exit=12, 00s)
+  [10] formal/ConservationFieldProtocol_NaiveRefund.cfg       : Java TLC2 -> Error: Invariant NoOversell is violated. (1,243,991 generated, 402,747 distinct, depth=21, exit=12, 22s)
+
+-------------------------------------------------------------------------
+3. Official Java TLC2 Completion Records (Sanitized Paths)
+-------------------------------------------------------------------------
+[TLC2 Full FairSpec + 4 Temporal PROPERTIES: formal/ConservationFieldProtocol_DropDup.cfg]
 TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running breadth-first search Model-Checking with fp 100 and seed -2393631981246013752 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98576] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-6976499348330089826/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-6976499348330089826/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-6976499348330089826/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-6976499348330089826/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-6976499348330089826/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-6976499348330089826/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-6976499348330089826/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
 Implied-temporal checking--satisfiability problem has 2 branches.
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Progress(9) at 2026-12-22 16:40:56: 1,562 states generated (1,562 s/min), 675 distinct states found (675 ds/min), 359 states left on queue.
-Progress(16) at 2026-12-22 16:41:56: 79,761 states generated (78,199 s/min), 24,059 distinct states found (23,384 ds/min), 7,491 states left on queue.
-Progress(18) at 2026-12-22 16:42:56: 159,846 states generated (80,085 s/min), 44,118 distinct states found (20,059 ds/min), 10,426 states left on queue.
-Progress(19) at 2026-12-22 16:43:56: 213,940 states generated (54,094 s/min), 57,511 distinct states found (13,393 ds/min), 12,118 states left on queue.
-Progress(20) at 2026-12-22 16:44:56: 285,205 states generated (71,265 s/min), 73,099 distinct states found (15,588 ds/min), 12,033 states left on queue.
-Progress(21) at 2026-12-22 16:45:56: 351,134 states generated (65,929 s/min), 88,127 distinct states found (15,028 ds/min), 12,460 states left on queue.
-Progress(23) at 2026-12-22 16:46:56: 429,150 states generated (78,016 s/min), 103,164 distinct states found (15,037 ds/min), 10,054 states left on queue.
-Progress(25) at 2026-12-22 16:47:56: 517,392 states generated (88,242 s/min), 120,738 distinct states found (17,574 ds/min), 7,752 states left on queue.
-Progress(28) at 2026-12-22 16:48:56: 602,391 states generated (84,999 s/min), 137,067 distinct states found (16,329 ds/min), 4,657 states left on queue.
-Progress(42) at 2026-12-22 16:49:29: 658,558 states generated, 145,461 distinct states found, 0 states left on queue.
-Checking 2 branches of temporal properties for the complete state space with 290922 total distinct states at (2026-12-22 16:49:29)
-Finished checking temporal properties in 02s at 2026-12-22 16:49:32
+Checking 2 branches of temporal properties for the complete state space with 494290 total distinct states.
 Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 4.0E-9
-  based on the actual fingerprints:  val = 3.8E-9
-658558 states generated, 145461 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 42.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 10 and the 95th percentile is 3).
-Finished in 08min 39s at (2026-12-22 16:49:32)
-TLC2_EXIT_CODE=0
+1157829 states generated, 247145 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 39.
+Finished in 02min 54s.
 
--------------------------------------------------------------------------
-[TLC2 2/8] Config: formal/ConservationFieldProtocol_DropDup.cfg
--------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -lncheck final -cleanup -config formal/ConservationFieldProtocol_DropDup.cfg formal/ConservationFieldProtocol.tla
+[TLC2 Full FairSpec + 4 Temporal PROPERTIES: formal/ConservationFieldProtocol_HighSupply.cfg]
 TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running breadth-first search Model-Checking with fp 98 and seed -4234658764168433906 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98578] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13735819359271386935/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13735819359271386935/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13735819359271386935/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13735819359271386935/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13735819359271386935/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13735819359271386935/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13735819359271386935/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
 Implied-temporal checking--satisfiability problem has 2 branches.
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Progress(9) at 2026-12-22 16:40:56: 1,546 states generated (1,546 s/min), 664 distinct states found (664 ds/min), 368 states left on queue.
-Progress(16) at 2026-12-22 16:41:56: 66,977 states generated (65,431 s/min), 16,412 distinct states found (15,748 ds/min), 4,182 states left on queue.
-Progress(18) at 2026-12-22 16:42:56: 132,638 states generated (65,661 s/min), 29,506 distinct states found (13,094 ds/min), 5,265 states left on queue.
-Progress(20) at 2026-12-22 16:43:56: 181,875 states generated (49,237 s/min), 38,478 distinct states found (8,972 ds/min), 5,054 states left on queue.
-Progress(22) at 2026-12-22 16:44:56: 245,543 states generated (63,668 s/min), 49,223 distinct states found (10,745 ds/min), 4,015 states left on queue.
-Progress(26) at 2026-12-22 16:45:56: 304,954 states generated (59,411 s/min), 58,126 distinct states found (8,903 ds/min), 1,508 states left on queue.
-Progress(35) at 2026-12-22 16:46:18: 324,714 states generated, 60,559 distinct states found, 0 states left on queue.
-Checking 2 branches of temporal properties for the complete state space with 121118 total distinct states at (2026-12-22 16:46:18)
-Finished checking temporal properties in 00s at 2026-12-22 16:46:19
+Checking 2 branches of temporal properties for the complete state space with 1202428 total distinct states.
 Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 8.7E-10
-  based on the actual fingerprints:  val = 2.8E-10
-324714 states generated, 60559 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 35.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
-Finished in 05min 27s at (2026-12-22 16:46:19)
-TLC2_EXIT_CODE=0
+2514750 states generated, 601214 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 39.
+Finished in 10min 07s.
 
--------------------------------------------------------------------------
-[TLC2 3/8] Config: formal/ConservationFieldProtocol_CrashReboot.cfg
--------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -lncheck final -cleanup -config formal/ConservationFieldProtocol_CrashReboot.cfg formal/ConservationFieldProtocol.tla
+[TLC2 Full FairSpec + 4 Temporal PROPERTIES (-lncheck final): formal/ConservationFieldProtocol_FaultRefund.cfg]
 TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running breadth-first search Model-Checking with fp 15 and seed -94962047087762767 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98575] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-9294052487601889456/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-9294052487601889456/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-9294052487601889456/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-9294052487601889456/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-9294052487601889456/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-9294052487601889456/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-9294052487601889456/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
 Implied-temporal checking--satisfiability problem has 2 branches.
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Progress(9) at 2026-12-22 16:40:56: 2,050 states generated (2,050 s/min), 785 distinct states found (785 ds/min), 430 states left on queue.
-Progress(15) at 2026-12-22 16:41:56: 94,341 states generated (92,291 s/min), 24,285 distinct states found (23,500 ds/min), 7,677 states left on queue.
-Progress(17) at 2026-12-22 16:42:56: 185,789 states generated (91,448 s/min), 43,832 distinct states found (19,547 ds/min), 10,667 states left on queue.
-Progress(18) at 2026-12-22 16:43:56: 248,794 states generated (63,005 s/min), 56,316 distinct states found (12,484 ds/min), 11,691 states left on queue.
-Progress(20) at 2026-12-22 16:44:56: 329,748 states generated (80,954 s/min), 71,488 distinct states found (15,172 ds/min), 11,444 states left on queue.
-Progress(21) at 2026-12-22 16:45:56: 408,493 states generated (78,745 s/min), 85,714 distinct states found (14,226 ds/min), 11,023 states left on queue.
-Progress(23) at 2026-12-22 16:46:56: 495,941 states generated (87,448 s/min), 100,443 distinct states found (14,729 ds/min), 8,810 states left on queue.
-Progress(25) at 2026-12-22 16:47:56: 595,622 states generated (99,681 s/min), 117,561 distinct states found (17,118 ds/min), 6,022 states left on queue.
-Progress(30) at 2026-12-22 16:48:56: 692,453 states generated (96,831 s/min), 132,846 distinct states found (15,285 ds/min), 1,152 states left on queue.
-Progress(34) at 2026-12-22 16:49:01: 702,156 states generated, 133,799 distinct states found, 0 states left on queue.
-Checking 2 branches of temporal properties for the complete state space with 267598 total distinct states at (2026-12-22 16:49:01)
-Finished checking temporal properties in 02s at 2026-12-22 16:49:04
+Checking 2 branches of temporal properties for the complete state space with 1638636 total distinct states.
 Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 4.1E-9
-  based on the actual fingerprints:  val = 7.5E-10
-702156 states generated, 133799 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 34.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 9 and the 95th percentile is 3).
-Finished in 08min 11s at (2026-12-22 16:49:04)
-TLC2_EXIT_CODE=0
+2671125 states generated, 819318 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 44.
+Finished in 09min 24s.
 
--------------------------------------------------------------------------
-[TLC2 4/8] Config: formal/ConservationFieldProtocol_ConcurrentRefund.cfg
--------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -lncheck final -cleanup -config formal/ConservationFieldProtocol_ConcurrentRefund.cfg formal/ConservationFieldProtocol.tla
+[TLC2 10-Worker Exhaustive State-Graph Parity Runs (Spec + SafetyInv + NoChiralPingPong)]
+- formal/ConservationFieldProtocol.cfg                  : Model checking completed. No error has been found. | 2676666 states generated, 823925 distinct states found, depth 45, Finished in 01min 40s.
+- formal/ConservationFieldProtocol_ConcurrentRefund.cfg : Model checking completed. No error has been found. | 4237102 states generated, 990353 distinct states found, depth 49, Finished in 01min 50s.
+- formal/ConservationFieldProtocol_CrashReboot.cfg      : Model checking completed. No error has been found. | 16291440 states generated, 4013886 distinct states found, depth 46, Finished in 08min 56s.
+
+[TLC2 Random Simulation (FairSpec + 4 Temporal PROPERTIES): formal/ConservationFieldProtocol_FullMultiFault.cfg]
 TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running breadth-first search Model-Checking with fp 110 and seed 3507687926997502612 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98577] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-8537078165285255044/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-8537078165285255044/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-8537078165285255044/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-8537078165285255044/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-8537078165285255044/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-8537078165285255044/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-8537078165285255044/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
 Implied-temporal checking--satisfiability problem has 2 branches.
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Progress(9) at 2026-12-22 16:40:56: 1,595 states generated (1,595 s/min), 653 distinct states found (653 ds/min), 339 states left on queue.
-Progress(15) at 2026-12-22 16:41:56: 81,308 states generated (79,713 s/min), 21,316 distinct states found (20,663 ds/min), 8,088 states left on queue.
-Progress(16) at 2026-12-22 16:42:56: 167,310 states generated (86,002 s/min), 39,222 distinct states found (17,906 ds/min), 12,835 states left on queue.
-Progress(17) at 2026-12-22 16:43:56: 226,750 states generated (59,440 s/min), 50,445 distinct states found (11,223 ds/min), 14,786 states left on queue.
-Progress(18) at 2026-12-22 16:44:56: 301,442 states generated (74,692 s/min), 64,610 distinct states found (14,165 ds/min), 17,359 states left on queue.
-Progress(18) at 2026-12-22 16:45:56: 376,615 states generated (75,173 s/min), 77,233 distinct states found (12,623 ds/min), 18,521 states left on queue.
-Progress(19) at 2026-12-22 16:46:56: 463,946 states generated (87,331 s/min), 91,385 distinct states found (14,152 ds/min), 19,633 states left on queue.
-Progress(20) at 2026-12-22 16:47:56: 559,889 states generated (95,943 s/min), 105,158 distinct states found (13,773 ds/min), 18,856 states left on queue.
-Progress(21) at 2026-12-22 16:48:56: 647,958 states generated (88,069 s/min), 118,420 distinct states found (13,262 ds/min), 18,568 states left on queue.
-Progress(21) at 2026-12-22 16:49:56: 764,909 states generated (116,951 s/min), 134,327 distinct states found (15,907 ds/min), 17,373 states left on queue.
-Progress(22) at 2026-12-22 16:50:56: 882,439 states generated (117,530 s/min), 149,252 distinct states found (14,925 ds/min), 14,429 states left on queue.
-Progress(24) at 2026-12-22 16:51:56: 1,001,109 states generated (118,670 s/min), 163,489 distinct states found (14,237 ds/min), 11,038 states left on queue.
-Progress(25) at 2026-12-22 16:52:56: 1,115,073 states generated (113,964 s/min), 177,975 distinct states found (14,486 ds/min), 8,098 states left on queue.
-Progress(28) at 2026-12-22 16:53:56: 1,228,496 states generated (113,423 s/min), 191,055 distinct states found (13,080 ds/min), 3,611 states left on queue.
-Progress(36) at 2026-12-22 16:54:23: 1,277,909 states generated, 195,018 distinct states found, 0 states left on queue.
-Checking 2 branches of temporal properties for the complete state space with 390036 total distinct states at (2026-12-22 16:54:23)
-Finished checking temporal properties in 03s at 2026-12-22 16:54:27
-Model checking completed. No error has been found.
-  Estimates of the probability that TLC did not check all reachable states
-  because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 1.1E-8
-  based on the actual fingerprints:  val = 2.1E-8
-1277909 states generated, 195018 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 36.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 10 and the 95th percentile is 4).
-Finished in 13min 34s at (2026-12-22 16:54:27)
-TLC2_EXIT_CODE=0
-
--------------------------------------------------------------------------
-[TLC2 5/8] Config: formal/ConservationFieldProtocol_NoCoalesce.cfg
--------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -lncheck final -cleanup -config formal/ConservationFieldProtocol_NoCoalesce.cfg formal/ConservationFieldProtocol.tla
-TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running breadth-first search Model-Checking with fp 27 and seed -3871597714993971202 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98579] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-5264042675725590672/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-5264042675725590672/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-5264042675725590672/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-5264042675725590672/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-5264042675725590672/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-5264042675725590672/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-5264042675725590672/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
-Implied-temporal checking--satisfiability problem has 2 branches.
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Progress(11) at 2026-12-22 16:40:56: 1,443 states generated (1,443 s/min), 543 distinct states found (543 ds/min), 197 states left on queue.
-Progress(31) at 2026-12-22 16:41:20: 22,551 states generated, 5,489 distinct states found, 0 states left on queue.
-Checking 2 branches of temporal properties for the complete state space with 10978 total distinct states at (2026-12-22 16:41:20)
-Error: Temporal properties ConditionalDepletion and EventualQuiescence were violated.
-
-Error: The following behavior constitutes a counter-example:
-
-State 1: <Initial predicate>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<0, 0>>
-/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
-
-State 2: <RecordDemand(2) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<0, 1>>
-/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
-
-State 3: <RecordDemand(1) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<1, 1>>
-/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
-
-State 4: <ConsumeBundle(1) line 424, col 5 to line 446, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<1, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 5: <RecordDemand(1) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 6: <EmitEcho(1,2) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 7: <DeliverCtrlTo(2) line 787, col 5 to line 787, col 72 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 8: <EmitEcho(2,1) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>]}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 9: <DeliverCtrlTo(1) line 787, col 5 to line 787, col 72 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 10: <EmitEcho(1,2) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>]}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 11: <DeliverAckTo(2) line 790, col 5 to line 790, col 73 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 12: Stuttering
-Finished checking temporal properties in 00s at 2026-12-22 16:41:20
-22551 states generated, 5489 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 31.
-Finished in 28s at (2026-12-22 16:41:20)
-Trace exploration spec path: /tmp/cf_tla_meta_v/05/ConservationFieldProtocol_TTrace_1797928852.tla
-TLC2_EXIT_CODE=13
-
--------------------------------------------------------------------------
-[TLC2 6/8] Config: formal/ConservationFieldProtocol_PingPong.cfg
--------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -lncheck final -cleanup -config formal/ConservationFieldProtocol_PingPong.cfg formal/ConservationFieldProtocol.tla
-TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running breadth-first search Model-Checking with fp 66 and seed -6807014728299021835 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98580] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13171742919859283828/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13171742919859283828/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13171742919859283828/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13171742919859283828/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13171742919859283828/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13171742919859283828/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-13171742919859283828/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Error: Invariant NoChiralPingPong is violated.
-Error: The behavior up to this point is:
-State 1: <Initial predicate>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<0, 0>>
-/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
-
-State 2: <RecordDemand(1) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<1, 0>>
-/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
-
-State 3: <ConsumeBundle(1) line 424, col 5 to line 446, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<1, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 4: <RecordDemand(1) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 5: <EmitEcho(1,2) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 6: <RecordDemand(2) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 7: <EmitEcho(2,1) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 8: <DeliverCtrlTo(1) line 787, col 5 to line 787, col 72 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]}
-/\ obs_pend = <<<<0, 1>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 9: <EmitEcho(1,2) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]}
-/\ obs_pend = <<<<0, 1>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 10: <DeliverCtrlTo(2) line 787, col 5 to line 787, col 72 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>]}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 11: <EmitEcho(2,1) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>], [p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>]}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 12: <DeliverAckTo(1) line 790, col 5 to line 790, col 73 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>]}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 13: <CoalesceTransfer(1,2,1) line 517, col 5 to line 518, col 31 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<0, 1, 1, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<1, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 3>>, p_ack_stamp |-> <<0, 1, 1, 0>>]}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<1, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 3>>, p_ack_stamp |-> <<0, 1, 1, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 1>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 0>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 14: <DeliverAckTo(2) line 790, col 5 to line 790, col 73 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<1, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 3>>, p_ack_stamp |-> <<0, 1, 1, 0>>]}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<1, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 3>>, p_ack_stamp |-> <<0, 1, 1, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 15: <CoalesceTransfer(2,1,2) line 517, col 5 to line 518, col 31 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 1, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<1, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 3>>, p_ack_stamp |-> <<0, 1, 1, 0>>], [p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>]}
-/\ obs_pend = <<<<0, 1>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<1, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 3>>, p_ack_stamp |-> <<0, 1, 1, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 1, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 1, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 1>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 1>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 1>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<1, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-5247 states generated, 1696 distinct states found, 451 states left on queue.
-The depth of the complete state graph search is 15.
-Finished in 02s at (2026-12-22 16:40:55)
-Trace exploration spec path: /tmp/cf_tla_meta_v/06/ConservationFieldProtocol_TTrace_1797928852.tla
-TLC2_EXIT_CODE=12
-
--------------------------------------------------------------------------
-[TLC2 7/8] Config: formal/ConservationFieldProtocol_NaiveRefund.cfg
--------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -lncheck final -cleanup -config formal/ConservationFieldProtocol_NaiveRefund.cfg formal/ConservationFieldProtocol.tla
-TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running breadth-first search Model-Checking with fp 87 and seed 7948594970778014170 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98581] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-2638198622515154341/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-2638198622515154341/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-2638198622515154341/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-2638198622515154341/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-2638198622515154341/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-2638198622515154341/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-2638198622515154341/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
-Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Progress(12) at 2026-12-22 16:40:56: 11,398 states generated (11,398 s/min), 3,784 distinct states found (3,784 ds/min), 1,625 states left on queue.
-Error: Invariant NoOversell is violated.
-Error: The behavior up to this point is:
-State 1: <Initial predicate>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<0, 0>>
-/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
-
-State 2: <RecordDemand(1) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<1, 0>>
-/\ oracle_dispensed = <<<<0, 0>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<0, 0>>, <<0, 0>>>>
-
-State 3: <ConsumeBundle(1) line 424, col 5 to line 446, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<1, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 4: <RecordDemand(1) line 396, col 5 to line 412, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 5: <EmitEcho(1,2) line 531, col 5 to line 554, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]}
-/\ obs_pend = <<<<0, 0>>, <<0, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 6: <DeliverCtrlTo(2) line 787, col 5 to line 787, col 72 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 7: <CausalTransfer(2,1,2) line 489, col 5 to line 490, col 31 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<-1, 0, 0, 0>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>]}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 1, p_dst |-> 2, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<1, 0>>, p_dem |-> 2, p_pend |-> 1, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 2, 2>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, TRUE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 8: <DeliverCtrlTo(1) line 787, col 5 to line 787, col 72 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<1, 1>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 0, 1>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<1, 1>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 9: <ConsumeBundle(1) line 424, col 5 to line 446, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 0, 1>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 0
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<2, 2>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<0, 0>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<2, 2>>, <<0, 0>>>>
-
-State 10: <ClientRefund(1,1) line 690, col 5 to line 723, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 0, 1>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{1}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 1
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<2, 2>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 11: <ConsumeBundle(1) line 424, col 5 to line 446, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 0, 1>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 0
-/\ issued_refunds = <<{1}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 1
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<3, 3>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<2, 2>>, <<0, 0>>>>
-
-State 12: <RetryRefundRPC(1,1) line 731, col 5 to line 758, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 0, 1>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 1
-/\ issued_refunds = <<{1}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 1
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<3, 3>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<1, 1>>, <<0, 0>>>>
-
-State 13: <ConsumeBundle(1) line 424, col 5 to line 446, col 9 of module ConservationFieldProtocol>
-/\ epoch = <<0, 0>>
-/\ wal_consumed_hist = <<<<2, 2>>, <<0, 0>>>>
-/\ recv = <<<<<<0, 0>>, <<0, 1>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ obs_recv = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 0>>, <<0, 0>>>>>>
-/\ wal_sent = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ obs_stamp = <<<<<<-1, 0, 0, 0>>, <<0, 1, 0, 1>>>>, <<<<0, 1, 2, 2>>, <<-1, 0, 0, 0>>>>>>
-/\ dups = 1
-/\ issued_refunds = <<{1}, {}>>
-/\ InFlight = {}
-/\ obs_pend = <<<<0, 0>>, <<1, 0>>>>
-/\ applied_refunds = <<{}, {}>>
-/\ tx_pkt = <<<<[p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>, <<[p_src |-> 2, p_dst |-> 1, p_s |-> <<0, 1>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> TRUE, p_stamp |-> <<0, 1, 0, 1>>, p_ack_stamp |-> <<0, 1, 2, 2>>], [p_src |-> 0, p_dst |-> 0, p_s |-> <<0, 0>>, p_r |-> <<0, 0>>, p_a |-> <<0, 0>>, p_dem |-> 0, p_pend |-> 0, p_heal |-> FALSE, p_req_ack |-> FALSE, p_stamp |-> <<-1, 0, 0, 0>>, p_ack_stamp |-> <<-1, 0, 0, 0>>]>>>>
-/\ refunds = 1
-/\ obs_avail = <<<<<<0, 0>>, <<0, 0>>>>, <<<<1, 0>>, <<0, 0>>>>>>
-/\ unacked_ctrl = <<<<FALSE, FALSE>>, <<TRUE, FALSE>>>>
-/\ drops = 0
-/\ dem = <<2, 0>>
-/\ oracle_dispensed = <<<<4, 4>>, <<0, 0>>>>
-/\ wal_returned_hist = <<<<0, 0>>, <<0, 0>>>>
-/\ need_ack = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ wal_returned = <<<<0, 0>>, <<0, 0>>>>
-/\ obs_dem = <<<<0, 0>>, <<2, 0>>>>
-/\ obs_healing = <<<<FALSE, FALSE>>, <<FALSE, FALSE>>>>
-/\ wal_sent_hist = <<<<<<0, 0>>, <<0, 0>>>>, <<<<0, 1>>, <<0, 0>>>>>>
-/\ oracle_refunded = <<<<1, 1>>, <<0, 0>>>>
-/\ dirty_probe = <<<<FALSE, TRUE>>, <<FALSE, FALSE>>>>
-/\ crashes = 0
-/\ healing = <<FALSE, FALSE>>
-/\ wal_consumed = <<<<2, 2>>, <<0, 0>>>>
-
-13380 states generated, 4375 distinct states found, 1822 states left on queue.
-The depth of the complete state graph search is 13.
-Finished in 05s at (2026-12-22 16:40:57)
-Trace exploration spec path: /tmp/cf_tla_meta_v/07/ConservationFieldProtocol_TTrace_1797928852.tla
-TLC2_EXIT_CODE=12
-
--------------------------------------------------------------------------
-[TLC2 8/8] Config: formal/ConservationFieldProtocol_FullMultiFault.cfg
--------------------------------------------------------------------------
-CMD: java -XX:+UseParallelGC -Xmx1536m -cp tla2tools.jar tlc2.TLC -workers 1 -simulate num=2500 -depth 80 -seed 20261222 -cleanup -config formal/ConservationFieldProtocol_FullMultiFault.cfg formal/ConservationFieldProtocol.tla
-TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
-Running Random Simulation with seed 20261222 with 1 worker on 10 cores with 1365MB heap and 64MB offheap memory [pid: 98582] (Mac OS X 26.7.1 aarch64, Oracle Corporation 23.0.1 64bit).
-Parsing file /private/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla (file:/tmp/cf_tla_verify_v/formal/ConservationFieldProtocol.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1858696636477490946/Integers.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1858696636477490946/FiniteSets.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1858696636477490946/Sequences.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1858696636477490946/_TLCTrace.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1858696636477490946/Naturals.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1858696636477490946/TLC.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/t_/_6zyxsfs33b70s3x8828qzfh0000gn/T/tlc-1858696636477490946/TLCExt.tla (jar:file:/private/tmp/tlc2_jar_only_v/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Semantic processing of module Naturals
-Semantic processing of module Integers
-Semantic processing of module Sequences
-Semantic processing of module FiniteSets
-Semantic processing of module TLC
-Semantic processing of module TLCExt
-Semantic processing of module _TLCTrace
-Semantic processing of module ConservationFieldProtocol
-Linting of module TLCExt
-Linting of module _TLCTrace
-Linting of module ConservationFieldProtocol
-Starting... (2026-12-22 16:40:52)
-Implied-temporal checking--satisfiability problem has 2 branches.
-Computed 1 initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-22 16:40:53.
-Progress: 115338 states checked, 770 traces generated (trace length: mean=80, var(x)=0, sd=0)
-Progress: 241494 states checked, 1614 traces generated (trace length: mean=80, var(x)=0, sd=0)
-Progress: 335020 states checked, 2242 traces generated (trace length: mean=80, var(x)=0, sd=0)
-Progress: 373942 states checked, 2500 traces generated (trace length: mean=80, var(x)=0, sd=1)
-The number of states generated: 373942
-Simulation using seed 20261222 and aril 0
-Finished in 03min 28s at (2026-12-22 16:44:21)
-TLC2_EXIT_CODE=0
+Progress: 1212303 states checked, 20000 traces generated (trace length: mean=35, var(x)=625, sd=25)
+The number of states generated: 1212303
+Finished in 03min 29s.
 
 =========================================================================
-Isolated Pure-Stdlib Python Cross-Verifier Suite
-CMD: python3 -I formal/verify_protocol_liveness.py
+Protocol-Level 2D TLA+ Pure-Python Model Checker (BFS + Pure 8-WF Tarjan + 2x2 Lyapunov)
+Specification: formal/ConservationFieldProtocol.tla (Parsed Directly from formal/*.cfg)
+Zero External TLC CONSTRAINT Pruning | Parametric Supply | MaxInFlight=3 | Pure 8-WF FairSpec
 =========================================================================
-=========================================================================
-Non-Degenerate 2D Protocol TLA+ Cross-Verifier (BFS + Tarjan Buchi + Lyapunov)
-Specification: formal/ConservationFieldProtocol.tla
-Zero Protocol-Semantic CONSTRAINT Pruning | EdgeSentCap Strictly in CONSTRAINT
-=========================================================================
+[0] Generator Self-Test & Simulation Config Check (ConservationFieldProtocol_FullMultiFault.cfg + HighSupply.cfg):
+    Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=2, Dups=2, Crashes=1, Faults=2, Refunds=2 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    Status: 2 x 1,500-state fast-vs-labeled differential equivalence PASS (zero external CONSTRAINT)
 
 [1] ConservationFieldProtocol.cfg (Combined Single-Fault All-Dimensions (Drop | Dup | CrashReboot + 2D Coalesce)):
-    Exact Bounds: MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4 (CONSTRAINT-only) | Drops=1, Dups=1, Crashes=1, Faults=1, Refunds=0
-    State Graph : distinct=145461 (TLC2=145461) | generated=658558 (TLC2=658558) | depth=42 (TLC2=42) | exact_TLC2_match=True | elapsed=20.32s
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=1, Dups=1, Crashes=1, Faults=1, Refunds=0 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=823,925 | generated=2,676,666 | in_model_edges=2,676,665 | depth=45 | interned=(nodes:3,706, inf:112,540) | elapsed=10.24s
+    Self-Bounds : external_CONSTRAINT=0 | pruned=(Dem:0, Events:0, InFlight:0, EdgeSent:0)
     Safety & WAL: safety_violations=[] | MonotoneLedger_violations=0 | NoChiralPingPong_violations=0
-    Lyapunov    : forward_steps=306751 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
-    Tarjan Buchi: nontrivial_sccs=57034 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
-    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=1835 | causal_steps=2538 | active_retx_steps=31230
-    Multi-Refund: ooo_r2_without_r1_states=0 | same_node_2refunds=0 | cross_node_2refunds=0 | retry_refund_steps=0 | concurrent_refund_inflight_steps=0
-    Multi-Fault : drop+crash=0 | dup+crash=0 | drop+drop=0 | dup+dup=0 | drop+dup=0 | neg_avail_healing=11163 | post_crash_healed=59286
-    Async Wire  : same_link_2pkt_ooo=38344 | crossed_bidir_2pkt=42874 | stale_stamp_rejected=140234
+    Lyapunov    : forward_steps=2,332,768 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
+    Tarjan 8-WF : nontrivial_sccs=32,469 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
+    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=14,698 | causal_steps=11,879 | active_retx_steps=48,722
+    Refunds     : ooo_r2_only=0 | same_node_2ref=0 | cross_node_2ref=0 | retry_refund=0 | inflight_refund=0 | healing_refund_steps=0 | crash+refund=0 | drop+refund=0
+    Multi-Fault : drop+crash=0 | dup+crash=0 | drop+drop=0 | dup+dup=0 | drop+dup=0 | neg_avail_healing=64,976 | post_crash_healed=405,931
+    Async Wire  : same_link_2pkt=213,184 | crossed_2pkt=210,629 | inflight_3pkt=282,681 (2pkt+rev:217,068, 3same:65,613) | crash_healing_3pkt=113,285 | stale_stamp_rejected=1,235,517 | ce_21_20_pend2=0 | ce_10_20_pend2=0
 
 [2] ConservationFieldProtocol_DropDup.cfg (Multi-Fault Network Loss + Duplicate Delivery (MaxFaults=2 + 2D Coalesce)):
-    Exact Bounds: MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4 (CONSTRAINT-only) | Drops=2, Dups=2, Crashes=0, Faults=2, Refunds=0
-    State Graph : distinct=60559 (TLC2=60559) | generated=324714 (TLC2=324714) | depth=35 (TLC2=35) | exact_TLC2_match=True | elapsed=9.31s
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=2, Dups=2, Crashes=0, Faults=2, Refunds=0 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=247,145 | generated=1,157,829 | in_model_edges=1,157,828 | depth=39 | interned=(nodes:338, inf:5,500) | elapsed=2.28s
+    Self-Bounds : external_CONSTRAINT=0 | pruned=(Dem:0, Events:0, InFlight:0, EdgeSent:0)
     Safety & WAL: safety_violations=[] | MonotoneLedger_violations=0 | NoChiralPingPong_violations=0
-    Lyapunov    : forward_steps=123874 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
-    Tarjan Buchi: nontrivial_sccs=18576 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
-    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=1301 | causal_steps=1415 | active_retx_steps=16042
-    Multi-Refund: ooo_r2_without_r1_states=0 | same_node_2refunds=0 | cross_node_2refunds=0 | retry_refund_steps=0 | concurrent_refund_inflight_steps=0
-    Multi-Fault : drop+crash=0 | dup+crash=0 | drop+drop=12395 | dup+dup=8094 | drop+dup=15286 | neg_avail_healing=0 | post_crash_healed=0
-    Async Wire  : same_link_2pkt_ooo=13206 | crossed_bidir_2pkt=18989 | stale_stamp_rejected=67479
+    Lyapunov    : forward_steps=703,080 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
+    Tarjan 8-WF : nontrivial_sccs=8,076 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
+    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=7,221 | causal_steps=4,621 | active_retx_steps=18,686
+    Refunds     : ooo_r2_only=0 | same_node_2ref=0 | cross_node_2ref=0 | retry_refund=0 | inflight_refund=0 | healing_refund_steps=0 | crash+refund=0 | drop+refund=0
+    Multi-Fault : drop+crash=0 | dup+crash=0 | drop+drop=31,969 | dup+dup=55,715 | drop+dup=68,021 | neg_avail_healing=0 | post_crash_healed=0
+    Async Wire  : same_link_2pkt=55,239 | crossed_2pkt=60,972 | inflight_3pkt=91,570 (2pkt+rev:76,107, 3same:15,463) | crash_healing_3pkt=0 | stale_stamp_rejected=445,260 | ce_21_20_pend2=0 | ce_10_20_pend2=0
 
-[3] ConservationFieldProtocol_CrashReboot.cfg (Multi-Fault CrashReboot + Drop/Dup Interaction (MaxFaults=2, MaxTotalDem=2)):
-    Exact Bounds: MaxDem=2, MaxTotalDem=2, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4 (CONSTRAINT-only) | Drops=1, Dups=1, Crashes=1, Faults=2, Refunds=0
-    State Graph : distinct=133799 (TLC2=133799) | generated=702156 (TLC2=702156) | depth=34 (TLC2=34) | exact_TLC2_match=True | elapsed=18.01s
+[3] ConservationFieldProtocol_CrashReboot.cfg (Multi-Fault CrashReboot + Drop/Dup + 2D Coalesce (MaxFaults=2, MaxTotalDem=3)):
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=1, Dups=1, Crashes=1, Faults=2, Refunds=0 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=4,013,886 | generated=16,291,440 | in_model_edges=16,291,439 | depth=46 | interned=(nodes:3,775, inf:146,656) | elapsed=42.35s
+    Self-Bounds : external_CONSTRAINT=0 | pruned=(Dem:0, Events:0, InFlight:0, EdgeSent:0)
     Safety & WAL: safety_violations=[] | MonotoneLedger_violations=0 | NoChiralPingPong_violations=0
-    Lyapunov    : forward_steps=276125 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
-    Tarjan Buchi: nontrivial_sccs=46381 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
-    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=0 | causal_steps=5118 | active_retx_steps=34328
-    Multi-Refund: ooo_r2_without_r1_states=0 | same_node_2refunds=0 | cross_node_2refunds=0 | retry_refund_steps=0 | concurrent_refund_inflight_steps=0
-    Multi-Fault : drop+crash=60241 | dup+crash=38139 | drop+drop=0 | dup+dup=0 | drop+dup=2789 | neg_avail_healing=10901 | post_crash_healed=58400
-    Async Wire  : same_link_2pkt_ooo=31787 | crossed_bidir_2pkt=40215 | stale_stamp_rejected=132261
+    Lyapunov    : forward_steps=11,515,223 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
+    Tarjan 8-WF : nontrivial_sccs=117,310 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
+    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=56,913 | causal_steps=43,745 | active_retx_steps=277,525
+    Refunds     : ooo_r2_only=0 | same_node_2ref=0 | cross_node_2ref=0 | retry_refund=0 | inflight_refund=0 | healing_refund_steps=0 | crash+refund=0 | drop+refund=0
+    Multi-Fault : drop+crash=1,381,700 | dup+crash=1,740,240 | drop+drop=0 | dup+dup=0 | drop+dup=68,021 | neg_avail_healing=326,309 | post_crash_healed=2,077,661
+    Async Wire  : same_link_2pkt=965,802 | crossed_2pkt=978,961 | inflight_3pkt=1,556,632 (2pkt+rev:1,228,961, 3same:327,671) | crash_healing_3pkt=677,585 | stale_stamp_rejected=6,343,283 | ce_21_20_pend2=0 | ce_10_20_pend2=0
 
-[4] ConservationFieldProtocol_ConcurrentRefund.cfg (Multi-Refund Out-of-Order / Cross-Node + RPC Retry/Dup (MaxRefunds=2 + 2D Coalesce)):
-    Exact Bounds: MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4 (CONSTRAINT-only) | Drops=0, Dups=1, Crashes=0, Faults=1, Refunds=2
-    State Graph : distinct=195018 (TLC2=195018) | generated=1277909 (TLC2=1277909) | depth=36 (TLC2=36) | exact_TLC2_match=True | elapsed=29.42s
+[4] ConservationFieldProtocol_ConcurrentRefund.cfg (Concurrent Multi-Refunds (OOO r_id=2, Cross-Node, RPC Retry + 2D Coalesce)):
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=0, Dups=1, Crashes=0, Faults=1, Refunds=2 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=990,353 | generated=4,237,102 | in_model_edges=4,237,101 | depth=49 | interned=(nodes:2,015, inf:39,504) | elapsed=10.52s
+    Self-Bounds : external_CONSTRAINT=0 | pruned=(Dem:0, Events:0, InFlight:0, EdgeSent:0)
     Safety & WAL: safety_violations=[] | MonotoneLedger_violations=0 | NoChiralPingPong_violations=0
-    Lyapunov    : forward_steps=445315 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
-    Tarjan Buchi: nontrivial_sccs=54689 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
-    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=3289 | causal_steps=4295 | active_retx_steps=30655
-    Multi-Refund: ooo_r2_without_r1_states=69508 | same_node_2refunds=30035 | cross_node_2refunds=12456 | retry_refund_steps=95114 | concurrent_refund_inflight_steps=57842
+    Lyapunov    : forward_steps=2,995,975 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
+    Tarjan 8-WF : nontrivial_sccs=25,146 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
+    Non-Vacuity : max_edge_sent=2<EdgeSentCap(4) | coalesce_steps=11,051 | causal_steps=139,827 | active_retx_steps=35,697
+    Refunds     : ooo_r2_only=432,952 | same_node_2ref=41,262 | cross_node_2ref=21,938 | retry_refund=288,876 | inflight_refund=198,706 | healing_refund_steps=0 | crash+refund=0 | drop+refund=0
     Multi-Fault : drop+crash=0 | dup+crash=0 | drop+drop=0 | dup+dup=0 | drop+dup=0 | neg_avail_healing=0 | post_crash_healed=0
-    Async Wire  : same_link_2pkt_ooo=47854 | crossed_bidir_2pkt=66072 | stale_stamp_rejected=216109
+    Async Wire  : same_link_2pkt=215,130 | crossed_2pkt=235,404 | inflight_3pkt=431,165 (2pkt+rev:350,584, 3same:80,581) | crash_healing_3pkt=0 | stale_stamp_rejected=1,785,002 | ce_21_20_pend2=0 | ce_10_20_pend2=0
 
-[5] ConservationFieldProtocol_NoCoalesce.cfg (Negative Control A: ENABLE_COALESCE=FALSE):
-    Exact Bounds: MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4 (CONSTRAINT-only) | Drops=0, Dups=0, Crashes=0, Faults=0, Refunds=0
-    State Graph : distinct=5489 (TLC2=5489) | generated=22551 (TLC2=22551) | depth=31 (TLC2=31) | exact_TLC2_match=True | elapsed=0.671s
-    Tarjan Buchi: safety_violations=[] | MonotoneLedger_violations=0 | LyapunovDescent_violations=0 | ConditionalDepletion=False | EventualQuiescence=False
+[5] ConservationFieldProtocol_FaultRefund.cfg (Compound Fault + Refund (Active-Healing ClientRefund + Crash/Drop/Retry, InitQuota=<<1,0>>|<<0,1>>, MaxTotalDem=2 + 2D Coalesce)):
+    Exact Bounds: InitQuota=[[1,0],[0,1]], MaxDem=2, MaxTotalDem=2, MaxTotalEvents=3, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=1, Dups=1, Crashes=1, Faults=1, Refunds=1 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=819,318 | generated=2,671,125 | in_model_edges=2,671,124 | depth=44 | interned=(nodes:3,680, inf:114,948) | elapsed=10.27s
+    Self-Bounds : external_CONSTRAINT=0 | pruned=(Dem:0, Events:0, InFlight:0, EdgeSent:0)
+    Safety & WAL: safety_violations=[] | MonotoneLedger_violations=0 | NoChiralPingPong_violations=0
+    Lyapunov    : forward_steps=2,356,487 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
+    Tarjan 8-WF : nontrivial_sccs=27,365 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
+    Non-Vacuity : max_edge_sent=1<EdgeSentCap(4) | coalesce_steps=249 | causal_steps=71,474 | active_retx_steps=41,621
+    Refunds     : ooo_r2_only=0 | same_node_2ref=0 | cross_node_2ref=0 | retry_refund=16,289 | inflight_refund=85,971 | healing_refund_steps=14,442 | crash+refund=643,793 | drop+refund=25,287
+    Multi-Fault : drop+crash=0 | dup+crash=0 | drop+drop=0 | dup+dup=0 | drop+dup=0 | neg_avail_healing=50,022 | post_crash_healed=425,842
+    Async Wire  : same_link_2pkt=206,792 | crossed_2pkt=210,610 | inflight_3pkt=290,582 (2pkt+rev:224,289, 3same:66,293) | crash_healing_3pkt=105,982 | stale_stamp_rejected=1,253,713 | ce_21_20_pend2=0 | ce_10_20_pend2=0
+
+[6] ConservationFieldProtocol_HighSupply.cfg (Parametric High Supply >= 3 & Multi-Bundle Reserve (InitQuota=<<2,1>>|<<2,0>>, Round-2 <<2,1>>|<<2,0>> & <<1,0>>|<<2,0>> @ PendingDem=2)):
+    Exact Bounds: InitQuota=[[2,1],[2,0]], MaxDem=3, MaxTotalDem=5, MaxTotalEvents=5, MaxInFlight=3, EdgeCap=1, EdgeSentCap=5 (self-contained guard) | Drops=1, Dups=1, Crashes=0, Faults=1, Refunds=0 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=601,214 | generated=2,514,750 | in_model_edges=2,514,749 | depth=39 | interned=(nodes:803, inf:19,342) | elapsed=5.48s
+    Self-Bounds : external_CONSTRAINT=0 | pruned=(Dem:0, Events:0, InFlight:0, EdgeSent:0)
+    Safety & WAL: safety_violations=[] | MonotoneLedger_violations=0 | NoChiralPingPong_violations=0
+    Lyapunov    : forward_steps=1,674,678 | LyapunovDescent_violations=0 | IsForwardPred_mismatches=0
+    Tarjan 8-WF : nontrivial_sccs=20,408 max_scc_size=4 | ConditionalDepletion=True | EventualQuiescence=True
+    Non-Vacuity : max_edge_sent=1<EdgeSentCap(5) | coalesce_steps=0 | causal_steps=7,930 | active_retx_steps=49,112
+    Refunds     : ooo_r2_only=0 | same_node_2ref=0 | cross_node_2ref=0 | retry_refund=0 | inflight_refund=0 | healing_refund_steps=0 | crash+refund=0 | drop+refund=0
+    Multi-Fault : drop+crash=0 | dup+crash=0 | drop+drop=0 | dup+dup=0 | drop+dup=0 | neg_avail_healing=0 | post_crash_healed=0
+    Async Wire  : same_link_2pkt=139,189 | crossed_2pkt=146,259 | inflight_3pkt=228,422 (2pkt+rev:183,779, 3same:44,643) | crash_healing_3pkt=0 | stale_stamp_rejected=1,022,741 | ce_21_20_pend2=19 | ce_10_20_pend2=78,051
+
+[7] ConservationFieldProtocol_NoCoalesce.cfg (Negative Control A: ENABLE_COALESCE=FALSE):
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=0, Dups=0, Crashes=0, Faults=0, Refunds=0 | COALESCE=False, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=16,562 | generated=48,916 | depth=34 | elapsed=0.180s
+    Tarjan 8-WF : safety_violations=[] | MonotoneLedger_violations=0 | LyapunovDescent_violations=0 | ConditionalDepletion=False | EventualQuiescence=False
   2D Split Starvation Stem to Stuttering Anchor (length=11 states):
-    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40139750
-    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40176450
-    State  3 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20219750
-    State  4 <RecordDemand(1)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20258158
-    State  5 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20238157
-    State  6 <DeliverCtrl(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20058156
-    State  7 <RecordDemand(2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20096564
-    State  8 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20096559
-    State  9 <DeliverCtrl(2->1,s=[0, 0],st=[0, 1, 1, 0])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20016556
-    State 10 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20016553
-    State 11 <DeliverAck(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20016550
+    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40163600
+    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40193300
+    State  3 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20243600
+    State  4 <RecordDemand(1)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20278358
+    State  5 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20258357
+    State  6 <DeliverCtrl(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20078356
+    State  7 <RecordDemand(2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20113164
+    State  8 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20113159
+    State  9 <DeliverCtrl(2->1,s=[0, 0],st=[0, 1, 1, 0])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20033156
+    State 10 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20033153
+    State 11 <DeliverAck(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20033150
   Fair Stuttering Lasso Cycle (1 step(s) closing back to Anchor):
-    Cycle + 1 <IdleStep>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20016550
+    Cycle + 1 <IdleStep>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20033150
 
-[6] ConservationFieldProtocol_PingPong.cfg (Negative Control B: ALLOW_PINGPONG=TRUE):
-    Exact Bounds: MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4 (CONSTRAINT-only) | Drops=0, Dups=0, Crashes=0, Faults=0, Refunds=0
-    State Graph : distinct=1696 (TLC2=1696) | generated=5247 (TLC2=5247) | depth=15 (TLC2=15) | exact_TLC2_match=True | elapsed=0.126s
+[8] ConservationFieldProtocol_PingPong.cfg (Negative Control B: ALLOW_PINGPONG=TRUE):
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=0, Dups=0, Crashes=0, Faults=0, Refunds=0 | COALESCE=True, PINGPONG=True, DEC_WAL=False, OMIT_DEDUP=False
+    State Graph : distinct=2,187 | generated=4,791 | depth=15 | elapsed=0.022s
     Violation   : cfg_violated=['NoChiralPingPong'] | max_edge_sent=2<EdgeSentCap(4)
-    Semantics   : Simultaneous opposite [1,0]<->[0,1] chiral swap caught at depth=15 well below EdgeSentCap=4. Because WAL wal_sent is monotone and EdgeSentCap is strictly a CONSTRAINT finiteness bound (never a protocol guard), unconstrained chiral swaps diverge monotonically (wal_sent -> inf) rather than forming a cap-exhaustion protocol deadlock.
+    Semantics   : Under InitQuota=<< <<2,1>>, <<0,1>> >>, serial 1-packet delivery (MaxInFlight=1) delivers [1,0] to Node 2 where CanConsumeLocally(2) preempts CanCoalesceTransfer; the [1,0]<->[0,1] chiral swap arises under concurrent bidirectional flight (MaxInFlight>=2), caught at wal_sent=1 while monotone wal_sent would otherwise diverge toward the self-contained EdgeSentCap finiteness bound.
   Minimal Simultaneous Opposite Chiral Swap Counterexample Trace (NoChiralPingPong) (length=15 states):
-    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40139750
-    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40176450
-    State  3 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20219750
-    State  4 <RecordDemand(1)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20258158
-    State  5 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20238157
-    State  6 <RecordDemand(2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20276565
-    State  7 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20256564
-    State  8 <DeliverCtrl(2->1,s=[0, 0],st=[0, 1, 1, 0])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20176563
-    State  9 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20176560
-    State 10 <DeliverCtrl(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20016559
-    State 11 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20016556
-    State 12 <DeliverAck(2->1,s=[0, 0],st=[0, 1, 1, 0])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20016553
-    State 13 <CoalesceTransfer(1,2,1)>: Avail=[[0, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20016625
-    State 14 <DeliverAck(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[0, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20016622
-    State 15 <CoalesceTransfer(2,1,2)>: Avail=[[0, 0],[0, 0]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 1]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20016594 [violates: NoChiralPingPong]
+    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40163600
+    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40193300
+    State  3 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20243600
+    State  4 <RecordDemand(1)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20278358
+    State  5 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20258357
+    State  6 <RecordDemand(2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20293165
+    State  7 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20273164
+    State  8 <DeliverCtrl(2->1,s=[0, 0],st=[0, 1, 1, 0])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20193163
+    State  9 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20193160
+    State 10 <DeliverCtrl(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20033159
+    State 11 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20033156
+    State 12 <DeliverAck(2->1,s=[0, 0],st=[0, 1, 1, 0])>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20033153
+    State 13 <CoalesceTransfer(1,2,1)>: Avail=[[0, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20033225
+    State 14 <DeliverAck(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[0, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20033222
+    State 15 <CoalesceTransfer(2,1,2)>: Avail=[[0, 0],[0, 0]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 1]] rv=[[0, 0], [0, 0]] inFlight=2 faults=[0,0,0,0] Phi=20033194 [violates: NoChiralPingPong]
 
-[7] ConservationFieldProtocol_NaiveRefund.cfg (Negative Control C: NAIVE_REFUND=TRUE):
-    Exact Bounds: MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=2, EdgeCap=1, EdgeSentCap=4 (CONSTRAINT-only) | Drops=0, Dups=1, Crashes=0, Faults=1, Refunds=1
-    State Graph : distinct=4375 (TLC2=4375) | generated=13380 (TLC2=13380) | depth=13 (TLC2=13) | exact_TLC2_match=True | elapsed=0.277s
-    Violation   : cfg_violated=['NoOversell'] | MonotoneLedger_regressions_seen=1286
-  Minimal Duplicate-Refund-Retry ABA Oversell Counterexample Trace (length=13 states):
-    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40139750
-    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40176450
-    State  3 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20219750
-    State  4 <RecordDemand(1)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20258158
-    State  5 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20238157
-    State  6 <DeliverCtrl(1->2,s=[0, 0],st=[0, 1, 2, 2])>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20058156
-    State  7 <CausalTransfer(2,1,2)>: Avail=[[1, 0],[0, 0]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 1]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20056524
-    State  8 <DeliverCtrl(2->1,s=[0, 1],st=[0, 1, 0, 1])>: Avail=[[1, 1],[0, 0]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 1]] rv=[[0, 1], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20016506
-    State  9 <ConsumeBundle(1)>: Avail=[[0, 0],[0, 0]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[2, 2], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 1]] rv=[[0, 1], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=60006
-    State 10 <ClientRefund(1,r=1)>: Avail=[[1, 1],[0, 0]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 1]] rv=[[0, 1], [0, 0]] inFlight=0 faults=[0,0,0,1] Phi=20016506 [violates: MonotoneWAL]
-    State 11 <ConsumeBundle(1)>: Avail=[[0, 0],[0, 0]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[2, 2], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 1]] rv=[[0, 1], [0, 0]] inFlight=0 faults=[0,0,0,1] Phi=60006
-    State 12 <RetryRefundRPC(1,r=1)>: Avail=[[1, 1],[0, 0]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 1]] rv=[[0, 1], [0, 0]] inFlight=0 faults=[0,1,0,1] Phi=20016514 [violates: ExactMassConservation,MonotoneWAL]
-    State 13 <ConsumeBundle(1)>: Avail=[[0, 0],[0, 0]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[2, 2], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 1]] rv=[[0, 1], [0, 0]] inFlight=0 faults=[0,1,0,1] Phi=60014 [violates: NoOversell,ExactMassConservation]
+[9] ConservationFieldProtocol_NonMonotoneRefund.cfg (Negative Control C1: DECREMENT_WAL_ON_REFUND=TRUE, OMIT_REFUND_DEDUP=FALSE):
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=3, MaxTotalEvents=4, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=0, Dups=1, Crashes=0, Faults=1, Refunds=1 | COALESCE=True, PINGPONG=False, DEC_WAL=True, OMIT_DEDUP=False
+    Full Graph  : distinct=315,573 | generated=1,410,108 | depth=40 | elapsed=1.914s
+    Orthogonality: MonotoneWAL_viol_states=79,798 (>0) | MonotoneLedger_viol_steps=72,496 (>0) | NoOversell_viol_states=0 (==0) | ExactMassConservation_viol_states=0 (==0) | TypeOK_viol_states=0 (==0)
+  Minimal Non-Monotone WAL Decrement Counterexample Trace (MonotoneWAL violated, NoOversell intact) (length=4 states):
+    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40163600
+    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40193300
+    State  3 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20243600
+    State  4 <ClientRefund(1,r=1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{1},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,1] Phi=40193300 [violates: MonotoneWAL]
+
+[10] ConservationFieldProtocol_NaiveRefund.cfg (Negative Control C2: DECREMENT_WAL_ON_REFUND=FALSE, OMIT_REFUND_DEDUP=TRUE):
+    Exact Bounds: InitQuota=[[2,1],[0,1]], MaxDem=2, MaxTotalDem=4, MaxTotalEvents=5, MaxInFlight=3, EdgeCap=1, EdgeSentCap=4 (self-contained guard) | Drops=0, Dups=1, Crashes=0, Faults=1, Refunds=1 | COALESCE=True, PINGPONG=False, DEC_WAL=False, OMIT_DEDUP=True
+    Full Graph  : distinct=4,007,355 | generated=15,093,958 | depth=63 | elapsed=47.522s
+    Orthogonality: NoOversell_viol_states=213,273 (>0) | ExactMassConservation_viol_states=2,059,634 (>0) | ValidRefundBound_viol_states=247,571 (>0) | MonotoneWAL_viol_states=0 (==0) | MonotoneLedger_viol_steps=0 (==0) | TypeOK_viol_states=0 (==0)
+  Minimal Missing-Dedup Monotone Double-Refund Oversell Counterexample Trace (NoOversell) (length=21 states):
+    State  1 <Init>: Avail=[[2, 1],[0, 1]] dem=[0, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40163600
+    State  2 <RecordDemand(1)>: Avail=[[2, 1],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[0, 0], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=40193300
+    State  3 <ConsumeBundle(1)>: Avail=[[1, 0],[0, 1]] dem=[1, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20243600
+    State  4 <RecordDemand(1)>: Avail=[[1, 0],[0, 1]] dem=[2, 0] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20278358
+    State  5 <RecordDemand(2)>: Avail=[[1, 0],[0, 1]] dem=[2, 1] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20313166
+    State  6 <RecordDemand(2)>: Avail=[[1, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20353066
+    State  7 <EmitEcho(2,1)>: Avail=[[1, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20333065
+    State  8 <DeliverCtrl(2->1,s=[0, 0],st=[0, 1, 2, 0])>: Avail=[[1, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[0, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=0 faults=[0,0,0,0] Phi=20193064
+    State  9 <CoalesceTransfer(1,2,1)>: Avail=[[0, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [0, 0]] inFlight=1 faults=[0,0,0,0] Phi=20193024
+    State 10 <DeliverCtrl(1->2,s=[1, 0],st=[0, 1, 2, 3])>: Avail=[[0, 0],[1, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [0, 0]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [1, 0]] inFlight=0 faults=[0,0,0,0] Phi=20033006
+    State 11 <ConsumeBundle(2)>: Avail=[[0, 0],[0, 0]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [1, 1]] wr=[[0, 0], [0, 0]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [1, 0]] inFlight=0 faults=[0,0,0,0] Phi=83614
+    State 12 <ClientRefund(2,r=1)>: Avail=[[0, 0],[1, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [1, 1]] wr=[[0, 0], [1, 1]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [1, 0]] inFlight=0 faults=[0,0,0,1] Phi=20113014
+    State 13 <ConsumeBundle(2)>: Avail=[[0, 0],[0, 0]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [1, 1]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [1, 0]] inFlight=0 faults=[0,0,0,1] Phi=163614
+    State 14 <RetryRefundRPC(2,r=1)>: Avail=[[0, 0],[1, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [0, 0]] rv=[[0, 0], [1, 0]] inFlight=0 faults=[0,1,0,1] Phi=20203614 [violates: ExactMassConservation]
+    State 15 <CausalTransfer(2,1,1)>: Avail=[[0, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [1, 0]] rv=[[0, 0], [1, 0]] inFlight=1 faults=[0,1,0,1] Phi=20198374 [violates: ExactMassConservation]
+    State 16 <DeliverCtrl(2->1,s=[1, 0],st=[0, 1, 2, 9])>: Avail=[[1, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [1, 0]] rv=[[1, 0], [1, 0]] inFlight=0 faults=[0,1,0,1] Phi=20038356 [violates: ExactMassConservation]
+    State 17 <EmitEcho(1,2)>: Avail=[[1, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [1, 0]] rv=[[1, 0], [1, 0]] inFlight=1 faults=[0,1,0,1] Phi=20038353 [violates: ExactMassConservation]
+    State 18 <DeliverAck(1->2,s=[1, 0],st=[0, 1, 2, 3])>: Avail=[[1, 0],[0, 1]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [1, 0]] rv=[[1, 0], [1, 0]] inFlight=0 faults=[0,1,0,1] Phi=20038350 [violates: ExactMassConservation]
+    State 19 <CausalTransfer(2,1,2)>: Avail=[[1, 0],[0, 0]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [1, 1]] rv=[[1, 0], [1, 0]] inFlight=1 faults=[0,1,0,1] Phi=20033122 [violates: ExactMassConservation]
+    State 20 <DeliverCtrl(2->1,s=[1, 1],st=[0, 1, 2, 10])>: Avail=[[1, 1],[0, 0]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[1, 1], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [1, 1]] rv=[[1, 1], [1, 0]] inFlight=0 faults=[0,1,0,1] Phi=20033106 [violates: ExactMassConservation]
+    State 21 <ConsumeBundle(1)>: Avail=[[0, 0],[0, 0]] dem=[2, 2] ep=[0, 0] heal=[0, 0] wc=[[2, 2], [2, 2]] wr=[[0, 0], [2, 2]] app=[{},{}] ws=[[1, 0], [1, 1]] rv=[[1, 1], [1, 0]] inFlight=0 faults=[0,1,0,1] Phi=83606 [violates: NoOversell,ExactMassConservation]
 
 -------------------------------------------------------------------------
-ALL 7 EXHAUSTIVE PROTOCOL CONFIGS VERIFIED SUCCESSFULLY in 78.24s (100% digit-for-digit agreement with official Java TLC2 + 8-WF Tarjan Buchi + Lyapunov proof, ZERO protocol-semantic CONSTRAINT pruning).
+ALL 10 EXHAUSTIVE PROTOCOL CONFIGS + 1 SIMULATION CONFIG VERIFIED SUCCESSFULLY in 131.48s (6 positive MaxInFlight=3 slices incl. Supply>=3 + 4 orthogonal negative controls, pure 8-WF Tarjan + generalized 2x2 discrete Lyapunov, ZERO external TLC CONSTRAINT pruning).
 [Python Cross-Verifier] Exit Code: 0

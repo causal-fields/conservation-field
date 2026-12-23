@@ -2,7 +2,6 @@ package field
 
 import (
 	"crypto/ecdh"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
@@ -25,18 +24,12 @@ type Config struct {
 	Mode      SyncMode
 	Barrier   BarrierMode // zero value: F_FULLFSYNC on darwin, os.File.Sync elsewhere
 	Bootstrap bool        // Explicit first issuance only. Restart fails closed on disk loss.
-	// ClusterID binds every wire tag, signed receipt and offline contract to
-	// one issuance, so artifacts of another cluster never verify here.
+	// ClusterID binds wire tags and offline write-off cuts to one issuance, so
+	// artifacts of another cluster never verify here.
 	ClusterID string
 	// WireKey and WirePeers (indexed by node ID) derive the pairwise UDP keys.
 	WireKey   *ecdh.PrivateKey
 	WirePeers []*ecdh.PublicKey
-	// Witnesses sign offline cuts and zombie reports; WitnessQuorum is this
-	// node's own acceptance policy.
-	Witnesses     []ed25519.PublicKey
-	WitnessQuorum Quorum
-	// SignKey makes every committed consume append a signed receipt.
-	SignKey ed25519.PrivateKey
 }
 type State struct {
 	ID                                                    int
@@ -44,12 +37,11 @@ type State struct {
 	Sent, Recv, Witness                                   []int64
 	Sealed                                                bool
 	Healing                                               []bool
+	Frozen                                                []bool
 }
 type engine struct {
 	Ledger
 	cluster                                                string
-	witnesses                                              []ed25519.PublicKey
-	quorum                                                 Quorum
 	kick                                                   chan struct{}
 	recv                                                   []int64
 	pending                                                []record
@@ -85,9 +77,6 @@ func Open(c Config) (*Node, error) {
 	if c.ID < 0 || c.ID >= c.N || c.N > 65535 || c.Initial < 0 || c.Dir == "" || (c.Mode != ModeGroupCommit && c.Mode != ModePerOpSync) || !c.Barrier.valid() {
 		return nil, errors.New("invalid node config")
 	}
-	if len(c.Witnesses) > 0 && !c.WitnessQuorum.valid(len(c.Witnesses)) {
-		return nil, errors.New("invalid witness quorum")
-	}
 	var auth *wireAuth
 	if c.WireKey != nil {
 		if len(c.WirePeers) != c.N {
@@ -98,22 +87,15 @@ func Open(c Config) (*Node, error) {
 			return nil, err
 		}
 	}
-	l := newLedger(c.ID, c.N, c.Initial)
-	if c.SignKey != nil {
-		if len(c.SignKey) != ed25519.PrivateKeySize || c.ClusterID == "" {
-			return nil, errors.New("invalid receipt signing key")
-		}
-		l.signer = &receiptSigner{cluster: c.ClusterID, node: uint32(c.ID), priv: c.SignKey}
-	}
-	w, l, err := openWAL(c, l)
+	w, l, err := openWAL(c, newLedger(c.ID, c.N, c.Initial))
 	if err != nil {
 		return nil, err
 	}
 	kick := make(chan struct{}, 1)
-	e := &engine{Ledger: l, cluster: c.ClusterID, witnesses: slices.Clone(c.Witnesses), quorum: c.WitnessQuorum, kick: kick, recv: make([]int64, c.N), edges: make([]edge, c.N), hints: make([]hint, c.N), cursor: c.ID, lastPulse: -1, syncs: w.syncs}
+	e := &engine{Ledger: l, cluster: c.ClusterID, kick: kick, recv: make([]int64, c.N), edges: make([]edge, c.N), hints: make([]hint, c.N), cursor: c.ID, lastPulse: -1, syncs: w.syncs}
 	for j := range e.edges {
 		e.edges[j] = edge{seen: -1, lastProbe: -1, pulse: -1, unacked: -1, w: 1, backoff: unrangedBackoff}
-		if l.Contracts[j] != nil {
+		if l.Frozen[j] || l.Contracts[j] != nil {
 			e.recv[j] = l.Witness[j]
 		} else if j != c.ID && l.Epoch > 1 {
 			// recv is volatile: until the peer echoes a probe of this
@@ -213,7 +195,21 @@ func (e *engine) available() int64 {
 }
 func (n *Node) State() (s State, err error) {
 	err = n.do(func(e *engine) error {
-		s = State{e.ID, e.Initial, e.Epoch, e.available(), e.Consumed, e.syncs, e.coalesced, slices.Clone(e.Sent), slices.Clone(e.recv), slices.Clone(e.Witness), e.Sealed, make([]bool, e.N)}
+		s = State{
+			ID:        e.ID,
+			Initial:   e.Initial,
+			Epoch:     e.Epoch,
+			Available: e.available(),
+			Consumed:  e.Consumed,
+			Syncs:     e.syncs,
+			Coalesced: e.coalesced,
+			Sent:      slices.Clone(e.Sent),
+			Recv:      slices.Clone(e.recv),
+			Witness:   slices.Clone(e.Witness),
+			Sealed:    e.Sealed,
+			Healing:   make([]bool, e.N),
+			Frozen:    slices.Clone(e.Frozen),
+		}
 		for j := range e.edges {
 			s.Healing[j] = e.edges[j].healing
 		}
@@ -244,14 +240,18 @@ func (n *Node) Consume(id, delta int64) error {
 		return nil
 	})
 }
+
 func (e *engine) transfer(j int, d int64) error {
 	if j < 0 || j >= e.N || j == e.ID || d <= 0 || e.available() < d || d > math.MaxInt64-e.Sent[j] {
 		return ErrQuota
 	}
-	if e.Sealed || e.Contracts[j] != nil {
+	if e.Sealed || e.retired(j) {
 		return ErrFenced
 	}
 	e.log(record{Kind: RecordSent, A: int64(j), B: e.Sent[j] + d})
+	if e.edges[j].unacked < 0 {
+		e.edges[j].unacked = e.step
+	}
 	return nil
 }
 func (n *Node) Transfer(j int, d int64) (Packet, error) {
@@ -294,26 +294,10 @@ func (n *Node) Receive(p Packet) ([]Packet, error) {
 		if !p.valid(e.N) || p.To != e.ID || p.R > e.Sent[p.From] {
 			return ErrWire
 		}
-		if e.Contracts[p.From] != nil {
+		if e.retired(p.From) {
 			return ErrFenced
 		}
 		e.receive(p)
 		return nil
 	})
-}
-
-// Receipts returns this incarnation's signed receipt chain and the sealed
-// totals of all earlier incarnations bound into its genesis.
-func (n *Node) Receipts() (chain ReceiptChain, carry EpochCarry, err error) {
-	err = n.do(func(e *engine) error {
-		if e.signer == nil {
-			return errors.New("receipt signing not configured")
-		}
-		chain = *e.signer.chain
-		chain.Receipts = slices.Clone(chain.Receipts)
-		chain.priv = nil
-		carry = e.signer.carry
-		return nil
-	})
-	return
 }

@@ -8,7 +8,7 @@ Strictly preserves:
     /sec rates on any wire packet (reuses experiment.audit_wire unchanged).
   - Zero central coordinator, leader, lock, 2PC, global lease, or timeout
     reclamation.
-  - experiment.py and blind_eval.py remain 100% unmodified (frozen V2.2).
+  - V2.2 and V3 share the same local-step probe and retry protocol.
 """
 from dataclasses import dataclass
 import math
@@ -54,10 +54,10 @@ CONSTANT_AUDIT_TABLE = [
     ),
     (
         'MEMORY (6) & SMOOTH',
-        'REPLACED (tuning parameter + derived cap)',
+        'REPLACED (heuristic)',
         'Reversal-adaptive per-edge EMA window M_edge, base 2*e ~= 5.44',
-        'Base 2e is a chosen window. Cap T_rev / e is derived: first-order feedback with delay T is '
-        'non-oscillatory iff gain * T <= 1/e (Lambert-W critical damping)',
+        'The cap uses mean reversal cycles / e clipped to [e, 2e]. The empirical floor e can exceed '
+        'T_rev / e. The window grows from one cycle after a reversal.',
     ),
     (
         '0.45 (last-unit guard)',
@@ -111,7 +111,8 @@ CONSTANT_AUDIT_TABLE = [
         'PROBE_GAP (8), RANGE_EVERY (8)',
         'RETAINED (structural)',
         'Local probe pacing & ranging sparsification ratio',
-        'Pure local step cadence & power-of-2 sparsification duty cycle (1/8 ranging)',
+        'Regular ranging every 8 probes. Expired probes retry with immediate echo and unbounded '
+        'local-step exponential backoff (reset on echo or post-outage contact; bounded %d-entry open_probes).' % exp.MAX_OPEN_PROBES,
     ),
 ]
 
@@ -265,35 +266,7 @@ class DualMonotoneLedger(exp.LedgerBase):
 
 # ----------------------------------------------------------------------------- Adaptive Edge & V3
 @dataclass
-class AdaptiveEdge:
-    key: tuple = (-1, -1)
-    rep_a: int = 0
-    rep_r: int = 0
-    dq: int = 0
-    pulse: int = -1
-    last_seen: int = -1
-    last_probe: int = -1
-    probe: int = 0
-    serial: int = 0
-    pending_echo: int = 0
-    peer_probe: int = 0
-    hold: bool = False
-    open_after_credit: bool = False
-    ranged: bool = False
-    open_ci: int = 0
-    open_step: int = 0
-    unacked_step: int = -1
-    last_echo: int = -1
-    anchor_ci: int = 0
-    anchor_cj: int = 0
-    anchored: bool = False
-    w_bar: float = 1.0
-    w_var: float = 0.0
-    rtt_ci: float = 0.0
-    u_bar: float = 0.0
-    v_bar: float = 0.0
-    cycle_bar: float = 0.0
-    served: tuple = (-1, -1)
+class AdaptiveEdge(exp.Edge):
     last_demand: int = -1
     credit_cut: tuple = ()
     # Dimensionless causal cycle & reversal-interval state (zero wall-clock time):
@@ -308,21 +281,6 @@ class AdaptiveEdge:
 
     def limit(self):
         return 2.0 * EULER_E * (self.w_bar + 3.0 * math.sqrt(self.w_var))
-
-    def expired(self, step, n):
-        return step - self.open_step > max(self.limit(), 2 * PROBE_GAP, 2 * n)
-
-    def due(self, step, n):
-        if self.probe and not self.pending_echo and self.unacked_step < 0 and not self.expired(step, n):
-            return False
-        return (
-            self.last_probe < 0
-            or (self.serial == 1 and not self.probe)
-            or step - self.last_probe >= max(PROBE_GAP, self.w_bar)
-        )
-
-    def nu_peer(self):
-        return self.v_bar * self.w_bar / self.cycle_bar if self.cycle_bar else 0.0
 
     def flight_cap(self):
         # Exact 2-flight Poisson upper bound (delivery + ack): mu + sqrt(mu) + 1
@@ -401,9 +359,9 @@ class ConservationFieldV3(DualMonotoneLedger):
         return EULER_E * (1.0 + math.log(max(2, n_vis)))
 
     def _edge_window(self, i, edge):
+        """Heuristic EMA window. Its cap has an empirical floor of e even for rapid reversals."""
         if edge.rev_count > 0:
             mean_rev_cycles = edge.rev_cycles_sum / edge.rev_count
-            # Exponential filter tracking bound: time constant <= T_rev / e
             m_cap = max(EULER_E, min(M_EDGE_BASE, mean_rev_cycles / EULER_E))
         else:
             m_cap = M_EDGE_BASE
@@ -437,16 +395,9 @@ class ConservationFieldV3(DualMonotoneLedger):
         if edge.pending_echo:
             m['aq'], edge.pending_echo = edge.pending_echo, 0
         if allow_ping:
-            edge.last_probe = step
-            if edge.probe and edge.expired(step, self.N):
-                edge.probe = 0
-            if not edge.probe:
-                edge.serial += 1
-                n = epoch + edge.serial
-                measure = edge.serial <= 2 or edge.serial % RANGE_EVERY == 0
-                edge.probe = m['p'] = n * (n + 1) + 2 * epoch + int(not measure)
-                edge.open_ci, edge.open_step = self.req_cnt[i], step
-                edge.open_after_credit = edge.hold
+            probe = edge.open_probe(step, self.N, epoch, self.req_cnt[i])
+            if probe is not None:
+                m['p'] = probe
             for _ in range(self.N - 2 if self.N - 1 > FANOUT else 0):
                 k = (self.hint_cursor[i] + 1) % self.N
                 while k == i or k == j:
@@ -458,12 +409,17 @@ class ConservationFieldV3(DualMonotoneLedger):
                     break
         self.sim.send(i, j, m)
 
-    def close_probe(self, i, edge):
+    def close_probe(self, i, edge, matched=None):
         step, ci = self.local_step[i], self.req_cnt[i]
-        if ranging(edge.probe):
-            flight_ci = ci - edge.open_ci
-            w_steps = max(1, step - edge.open_step)
-            edge.range_samples += 1
+        if matched is None:
+            probe_id, open_ci, open_step, open_after_credit = (
+                edge.probe, edge.open_ci, edge.open_step, edge.open_after_credit)
+        else:
+            probe_id, open_ci, open_step, open_after_credit = matched
+        if ranging(probe_id):
+            flight_ci = ci - open_ci
+            w_steps = max(1, step - open_step)
+            edge.range_samples = edge.range_samples + 1 if edge.ranged else 1
             smooth_r = 1.0 - math.exp(-1.0 / M_EDGE_BASE)
             beta = max(smooth_r, 1.0 / edge.range_samples)
             diff = w_steps - edge.w_bar
@@ -474,8 +430,9 @@ class ConservationFieldV3(DualMonotoneLedger):
             self.pool[i] += beta_pool * (flight_ci - self.pool[i])
             edge.rtt_ci += beta * (flight_ci - edge.rtt_ci)
             edge.ranged = True
-        edge.probe = 0
-        if edge.open_after_credit:
+        edge.probe = edge.retry_window = 0
+        edge.open_probes.clear()
+        if open_after_credit:
             edge.hold = False
 
     def observe_cut(self, i, edge, cj, echo, pulse):
@@ -501,6 +458,7 @@ class ConservationFieldV3(DualMonotoneLedger):
                         edge.rev_interval_sum += max(1.0, edge.active_flights_since_rev)
                         edge.cycles_since_rev = 0
                         edge.active_flights_since_rev = 0.0
+                        edge.credit_cut = ()
                     edge.grad_sign = new_sign
 
             m_edge = self._edge_window(i, edge)
@@ -524,20 +482,27 @@ class ConservationFieldV3(DualMonotoneLedger):
         edge, step = self.edges[i][j], self.local_step[i]
         key = (m['e'], m['q'])
         if advanced:
-            edge.hold, edge.open_after_credit = True, False
+            edge.mark_credit()
             edge.credit_cut = self.req_cnt[i], max(edge.dq, m['c'])
             self.carry[i][j] = 0.0
         fresh = key > edge.key
         if fresh:
+            was_stale = edge.last_seen >= 0 and step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit())
             if key[0] != edge.key[0]:
-                edge.pending_echo = edge.peer_probe = 0
+                edge.new_incarnation(m.get('aq'), clear_open=(edge.key[0] >= 0 or key[0] > 0))
                 edge.u_bar = edge.v_bar = edge.cycle_bar = 0.0
                 edge.anchored = False
+                edge.credit_cut = ()
                 edge.grad_sign = 0
                 edge.cycles_since_rev = 0
                 edge.active_flights_since_rev = 0.0
-            elif step - edge.last_seen > max(self.N, 2 * PROBE_GAP, edge.limit()):
+            elif was_stale:
                 edge.anchored = False
+                edge.credit_cut = ()
+                if edge.retry_window and not edge.match_probe(m.get('aq')):
+                    edge.probe = 0
+                    edge.last_probe = -1
+                    edge.retry_window = 0
             if m['r'] == self.sent[i][j]:
                 edge.unacked_step = -1
             elif m['r'] > edge.rep_r or edge.unacked_step < 0:
@@ -552,10 +517,11 @@ class ConservationFieldV3(DualMonotoneLedger):
             k, e, q, a, vq = m['g']
             if (e, q) > self.hint_key[i][k]:
                 self.hint_key[i][k], self.hint_a[i][k], self.hint_vq[i][k] = (e, q), a, vq
-        echo = edge.probe != 0 and m.get('aq') == edge.probe and m['e'] == edge.key[0]
+        matched = edge.match_probe(m.get('aq')) if m['e'] == edge.key[0] else None
+        echo = matched is not None
         pulse = fresh and m['t'] == 'PL'
         if echo:
-            self.close_probe(i, edge)
+            self.close_probe(i, edge, matched)
         if echo or pulse:
             self.observe_cut(i, edge, m['c'], echo, pulse)
         p = m.get('p', 0)
@@ -730,8 +696,10 @@ class ConservationFieldV3(DualMonotoneLedger):
             if edge.credit_cut and aj > max(1, nu_j * max(2, PROBE_GAP / edge.w_bar)):
                 ci, cj = edge.credit_cut
                 du, dv = self.req_cnt[i] - ci, edge.dq - cj
-                if dv <= du or (dv - du) ** 2 <= 4 * (du + dv):
+                silent_rev = du == 0 and dv >= 2 and edge.v_bar > 2 * edge.u_bar
+                if not silent_rev and (dv <= du or (dv - du) ** 2 <= 4 * (du + dv)):
                     continue
+                edge.credit_cut = ()
             avg = (edge.u_bar + edge.v_bar) * 0.5
             u = (1.0 - alpha) * avg + alpha * edge.u_bar
             v = (1.0 - alpha) * avg + alpha * edge.v_bar
@@ -750,7 +718,7 @@ class ConservationFieldV3(DualMonotoneLedger):
             gamma = -math.expm1(-delta_step / ((2.0 - alpha) * w_eff))
             if a == 1:
                 if (
-                    edge.rep_a == 0
+                    aj == 0
                     and infl == 0
                     # A sparse ranging sample can outlive the local burst.
                     # Matched cuts also measure local arrivals on this edge.
@@ -764,7 +732,7 @@ class ConservationFieldV3(DualMonotoneLedger):
                                 and step - other.last_demand <= max(PROBE_GAP, other.w_bar)
                                 and (nu, k) < (nu_i, i) for k, other, b, flight, nu in peers)
                 ):
-                    candidates.append((edge.nu_peer(), j, 1))
+                    candidates.append((edge.nu_peer(), j, 1, aj))
             else:
                 wj = share(edge.v_bar / edge.cycle_bar)
                 deficit = A * wj - aj
@@ -772,16 +740,16 @@ class ConservationFieldV3(DualMonotoneLedger):
                     flow = gamma * min(q_star, deficit)
                     if aj == 0 or (deficit >= 1 and req < h_eff / 2.0):
                         flow = max(1.0, flow)
-                    candidates.append((min(room, flow), j, room))
+                    candidates.append((min(room, flow), j, room, aj))
         if not candidates:
             return True
         scale = min(1.0, free / sum(c[0] for c in candidates))
-        for flow, j, room in sorted(candidates, reverse=True):
+        for flow, j, room, aj in sorted(candidates, reverse=True):
             if free <= 0:
                 break
             owed = (carry[j] if a > 1 else 0.0) + flow * scale
             whole = int(owed)
-            amount = min(free, room, max(int(self.edges[i][j].rep_a <= 0 or a == 1), whole))
+            amount = min(free, room, max(int(aj <= 0 or self.edges[i][j].rep_a <= 0 or a == 1), whole))
             # Keep only the fractional remainder; units blocked by free/room are
             # recomputed from fresh state next step rather than banked.
             self.carry[i][j] = max(0.0, min(owed - amount, owed - whole))

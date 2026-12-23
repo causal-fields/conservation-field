@@ -365,7 +365,7 @@ func (l *MKLedger) apply(r mkRecord) error {
 // commit trailer lies inside an acknowledged batch and is corruption.
 // Anything after the last trailer (a partial record, whole but uncommitted
 // records, or zeroed sectors) was never acknowledged and is truncated.
-func replayMK(f *os.File, l MKLedger, repair bool, barrier BarrierMode) (MKLedger, error) {
+func replayMK(f *os.File, dir string, l MKLedger, repair bool, barrier BarrierMode) (MKLedger, error) {
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return l, err
@@ -408,7 +408,10 @@ func replayMK(f *os.File, l MKLedger, repair bool, barrier BarrierMode) (MKLedge
 	if err := f.Truncate(int64(committed)); err != nil {
 		return l, err
 	}
-	return l, syncFile(f, barrier)
+	if err := syncFile(f, barrier); err != nil {
+		return l, err
+	}
+	return l, syncDir(dir, barrier)
 }
 
 func (c MKConfig) valid() bool {
@@ -431,7 +434,7 @@ func AuditMultiWAL(c MKConfig) (MKLedger, error) {
 		return MKLedger{}, err
 	}
 	defer f.Close()
-	return replayMK(f, newMKLedger(c), false, c.Barrier)
+	return replayMK(f, c.Dir, newMKLedger(c), false, c.Barrier)
 }
 
 type mkWAL struct {
@@ -499,8 +502,10 @@ type mkPeer struct {
 	probeStep     int64
 	rtt           float64
 	backoff       int64
+	missedProbes  int
 	needEcho      bool
 	healing       bool
+	healCoverMax  uint64
 	healed        map[uint32]struct{}
 }
 
@@ -524,6 +529,7 @@ func (p *mkPeer) probeDue(step int64) bool {
 			return false
 		}
 		p.probeQ = 0
+		p.missedProbes++
 		if p.rtt == 0 {
 			p.backoff = min(2*p.backoff, mkBackoffMax)
 		} else {
@@ -540,12 +546,12 @@ func (p *mkPeer) probeDue(step int64) bool {
 
 type mkEngine struct {
 	MKLedger
-	cfg          MKConfig
-	pending      []mkRecord
-	backlog      []GroupOrder
-	need         []int64
-	recv         [][]int64 // volatile: max of each peer's cumulative Sent
-	q            uint64
+	cfg     MKConfig
+	pending []mkRecord
+	backlog []GroupOrder
+	need    []int64
+	recv    [][]int64 // volatile: max of each peer's cumulative Sent
+	q       uint64
 	step    int64
 	syncs   int64
 	peers   []mkPeer
@@ -553,6 +559,7 @@ type mkEngine struct {
 	// The claim plan, recomputed every tick after fill.
 	rank                int64
 	claimNeed, holdNeed map[uint32]int64
+	holdSince           map[uint32]int64
 }
 
 func newMKEngine(c MKConfig, l MKLedger, syncs int64) *mkEngine {
@@ -565,7 +572,7 @@ func newMKEngine(c MKConfig, l MKLedger, syncs int64) *mkEngine {
 		}
 		return r
 	}
-	e := &mkEngine{MKLedger: l, cfg: c, need: make([]int64, c.Keys), recv: make([][]int64, c.N), syncs: syncs, peers: make([]mkPeer, c.N), claimNeed: map[uint32]int64{}, holdNeed: map[uint32]int64{}}
+	e := &mkEngine{MKLedger: l, cfg: c, need: make([]int64, c.Keys), recv: make([][]int64, c.N), syncs: syncs, peers: make([]mkPeer, c.N), claimNeed: map[uint32]int64{}, holdNeed: map[uint32]int64{}, holdSince: map[uint32]int64{}}
 	for j := range c.N {
 		e.recv[j] = row(0)
 		e.peers[j] = mkPeer{q: make([]uint64, c.Keys), dem: row(0), rank: row(0), avail: row(0), recv: row(0), known: make([]bool, c.Keys), advDem: row(0), advRank: row(0), advAvail: row(-1), lastKey: row(0), planeOpen: make([]bool, c.Keys), demKeys: map[uint32]struct{}{}, echo: map[uint32]struct{}{}, probeStep: math.MinInt64 / 2, backoff: mkBackoffMin}
@@ -637,13 +644,49 @@ func (e *mkEngine) pool(k uint32) int64 {
 	}
 	return s
 }
-func (e *mkEngine) allKnown(k uint32) bool {
+func (e *mkEngine) peerSilent(p *mkPeer) bool { return p.missedProbes >= 2 }
+
+// holdTTL bounds how many local scheduler ticks a bundle may hold stock while
+// waiting for a peer that has not reported a key. It scales with ranged RTT
+// (capped at mkBackoffMax) and uses zero wall-clock time.
+func (e *mkEngine) holdTTL() int64 {
+	ttl := int64(2 * mkBackoffMin)
 	for j := range e.N {
-		if j != e.ID && e.peers[j].epoch != 0 && !e.peers[j].known[k] {
-			return false
+		if j == e.ID {
+			continue
+		}
+		p := &e.peers[j]
+		if p.rtt > 0 {
+			ttl = max(ttl, max(4, int64(math.Ceil(4*p.rtt))))
+		} else if p.epoch != 0 && !e.peerSilent(p) {
+			ttl = max(ttl, 2*p.backoff)
 		}
 	}
-	return true
+	return min(ttl, mkBackoffMax)
+}
+
+func (e *mkEngine) allKnown(k uint32) bool {
+	unknown := false
+	for j := range e.N {
+		if j == e.ID {
+			continue
+		}
+		p := &e.peers[j]
+		if p.epoch != 0 && !p.known[k] && !e.peerSilent(p) {
+			unknown = true
+			break
+		}
+	}
+	if !unknown {
+		delete(e.holdSince, k)
+		return true
+	}
+	since, ok := e.holdSince[k]
+	if !ok {
+		e.holdSince[k] = e.step
+		return false
+	}
+	return e.step-since >= e.holdTTL()
 }
 
 // plan is the decentralized N-way coalescence step. Walking the backlog in
@@ -661,6 +704,11 @@ func (e *mkEngine) allKnown(k uint32) bool {
 func (e *mkEngine) plan() {
 	clear(e.claimNeed)
 	clear(e.holdNeed)
+	for k := range e.holdSince {
+		if e.need[k] == 0 {
+			delete(e.holdSince, k)
+		}
+	}
 	e.rank = 0
 	cum := map[uint32]int64{}
 	for _, o := range e.backlog {
@@ -756,6 +804,9 @@ func (e *mkEngine) allocateGrants() [][]Leg {
 			continue
 		}
 		slices.SortFunc(claimants, func(a, b claimant) int {
+			if a.rank == b.rank && a.j == b.j {
+				return 0
+			}
 			if better(a.rank, a.j, b.rank, b.j) {
 				return -1
 			}
@@ -900,11 +951,14 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 	if f.Epoch > p.epoch {
 		// A new incarnation lost every volatile view of this edge: forget its
 		// old cut, re-advertise everything and replay our cumulative Sent.
+		rebooted := p.epoch != 0
 		p.epoch = f.Epoch
 		clear(p.q)
 		clear(p.recv)
 		clear(p.dem)
 		clear(p.rank)
+		clear(p.avail)
+		clear(p.known)
 		clear(p.demKeys)
 		clear(p.advDem)
 		clear(p.advRank)
@@ -913,14 +967,28 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 		}
 		p.replay = true
 		p.probeQ = 0
+		p.echoP = 0
+		p.needEcho = false
+		p.missedProbes = 0
+		if rebooted {
+			p.rtt = 0
+			p.backoff = mkBackoffMin
+		}
+		if p.healing {
+			p.healCoverMax = 0
+			clear(p.healed)
+		}
+		clear(e.holdSince)
 	}
 	current := f.Epoch == p.epoch
 	echoed := f.Echo == uint64(e.Epoch)
 	for _, d := range f.Deltas {
 		k := d.KeyID
+		advanced := false
 		if s := int64(d.Sent); s > e.recv[j][k] {
 			e.stats.CreditedUnits += s - e.recv[j][k]
 			e.recv[j][k] = s
+			advanced = true
 		}
 		// Control fields from one delta form a single consistent cut at j.
 		if current && f.Q > p.q[k] {
@@ -933,15 +1001,20 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 				delete(p.demKeys, k)
 			}
 		}
-		if p.healing && echoed && d.Sent > 0 {
+		if p.healing && current && echoed && d.Sent > 0 {
 			p.healed[k] = struct{}{}
 		}
-		if int64(d.Ack) < e.recv[j][k] {
+		if advanced || current && int64(d.Ack) < e.recv[j][k] {
 			p.echo[k] = struct{}{}
 		}
 	}
-	if p.healing && current && echoed && uint64(len(p.healed)) >= f.Cover {
-		p.healing, p.healed = false, nil
+	if p.healing && current && echoed {
+		if f.Cover > p.healCoverMax {
+			p.healCoverMax = f.Cover
+		}
+		if uint64(len(p.healed)) >= p.healCoverMax {
+			p.healing, p.healed, p.healCoverMax = false, nil, 0
+		}
 	}
 	if current {
 		if echoed && f.AQ != 0 && f.AQ == p.probeQ {
@@ -951,10 +1024,10 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 			} else {
 				p.rtt += (sample - p.rtt) / 8
 			}
-			p.probeQ, p.backoff = 0, mkBackoffMin
+			p.probeQ, p.backoff, p.missedProbes = 0, mkBackoffMin, 0
 			e.stats.RTTSamples++
 		}
-		if f.P != 0 {
+		if f.P > p.echoP {
 			p.echoP, p.needEcho = f.P, true
 		}
 	}
@@ -1011,7 +1084,7 @@ func OpenMulti(c MKConfig) (*MultiNode, error) {
 	w := &mkWAL{file: f, mode: c.Mode, barrier: c.Barrier}
 	if c.Bootstrap {
 		err = syncDir(c.Dir, c.Barrier)
-	} else if l, err = replayMK(f, l, true, c.Barrier); err == nil && l.Epoch == 0 {
+	} else if l, err = replayMK(f, c.Dir, l, true, c.Barrier); err == nil && l.Epoch == 0 {
 		err = errCorrupt
 	}
 	if err == nil {
