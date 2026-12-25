@@ -19,14 +19,14 @@ Toolchain:
   [1] formal/ConservationField.cfg (Core Safety + CrashReboot WAL Invariants)
       - Official Java TLC2 : PASS (0 errors) | generated=163,405 | distinct=17,608 | depth=16 | elapsed=00s (exit=0)
       - Python verify_bfs  : PASS (0 errors) | generated=163,405 | distinct=17,608 | depth=16 | elapsed=0.23s
-      - Reachable Parity   : 100.000000% exact match (distinct, generated, depth)
+      - State-Space Stats  : distinct, generated, depth identical (no per-state/per-edge graph isomorphism proof)
 
   [2] formal/ConservationFieldWriteOff.cfg (Cold-Path Majority-Quorum Freeze & Bounded Write-Off)
       - Official Java TLC2 : PASS (0 errors) | generated=35,493,535 | distinct=4,466,643 | depth=23 | elapsed=02min 03s (exit=0)
       - Python verify_bfs  : PASS (0 errors) | generated=35,493,535 | distinct=4,466,643 | depth=23 | elapsed=60.87s
-      - Reachable Parity   : 100.000000% exact match (distinct, generated, depth)
+      - State-Space Stats  : distinct, generated, depth identical (no per-state/per-edge graph isomorphism proof)
 
-  [3] formal/ConservationFieldWriteOff_NoFreeze.cfg (Negative Control: ENFORCE_FREEZE = FALSE)
+  [3] formal/ConservationFieldWriteOff_NoFreeze.cfg (Negative Control: TWO_PHASE_FREEZE = FALSE)
       - Official Java TLC2 : Error: Invariant FencedNoOversell is violated. (minimal trace depth=14, exit=12)
       - Python verify_bfs  : CAUGHT EXPECTED VIOLATION | cfg_violated=['FencedNoOversell'] (trace_states=14)
 

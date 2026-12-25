@@ -17,10 +17,11 @@ Toolchain:
 -------------------------------------------------------------------------
 Zero external TLC CONSTRAINT directives are used in any .cfg file: all model-finiteness bounds
 (MaxTotalDem, MaxTotalEvents, MaxInFlight, EdgeSentCap) are self-contained inside Next action
-guards so ENABLED A in pure 8-WF FairSpec matches the reachable transition graph identically
-in both official Java TLC2 and Python Tarjan SCC checking.
+guards so ENABLED A in pure 8-WF FairSpec is computed under the same self-contained bounds;
+official Java TLC2 and Python Tarjan SCC checking report identical state-space statistical
+metrics (distinct, generated, depth), with no state-by-state or edge-by-edge graph isomorphism proof.
 
-A. Positive Exhaustive Slices (100.000000% Exact State-Graph Parity Across All 6 Models):
+A. Positive Exhaustive Slices (State-Space Statistical Metrics Match Across All 6 Models; No Per-State/Per-Edge Graph Isomorphism Proof):
   [1] formal/ConservationFieldProtocol.cfg (Single-Fault Drop | Dup | CrashReboot + 2D Coalesce)
       - Official Java TLC2 (10w Spec BFS)     : PASS (0 errors) | generated=2,676,666 | distinct=823,925 | depth=45 | elapsed=01min 40s
       - Python verify_protocol (BFS+8WF+Lyap) : PASS (0 errors) | generated=2,676,666 | distinct=823,925 | depth=45 | elapsed=10.24s
@@ -85,7 +86,7 @@ Model checking completed. No error has been found.
 The depth of the complete state graph search is 44.
 Finished in 09min 24s.
 
-[TLC2 10-Worker Exhaustive State-Graph Parity Runs (Spec + SafetyInv + NoChiralPingPong)]
+[TLC2 10-Worker Exhaustive Safety BFS Runs (Spec + SafetyInv + NoChiralPingPong)]
 - formal/ConservationFieldProtocol.cfg                  : Model checking completed. No error has been found. | 2676666 states generated, 823925 distinct states found, depth 45, Finished in 01min 40s.
 - formal/ConservationFieldProtocol_ConcurrentRefund.cfg : Model checking completed. No error has been found. | 4237102 states generated, 990353 distinct states found, depth 49, Finished in 01min 50s.
 - formal/ConservationFieldProtocol_CrashReboot.cfg      : Model checking completed. No error has been found. | 16291440 states generated, 4013886 distinct states found, depth 46, Finished in 08min 56s.

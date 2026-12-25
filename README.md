@@ -32,6 +32,8 @@ java -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -config ConservationField_NoWAL_Sent.c
 
 协议级模型逐个检查 10 个 `MaxInFlight = 3` 零外部 `CONSTRAINT` 穷举配置（6 个正向切片预期退出码均为 0；4 个负对照预期退出码依次为 `NoCoalesce` 13、`PingPong` 12、`NonMonotoneRefund` 12、`NaiveRefund` 12），再以 `-simulate` 抽样检查未切分的联合全多故障配置（预期退出码 0）：
 
+说明：6 个正向 `.cfg` 默认运行完整 `FairSpec` + 4 项 `PROPERTIES`；验证记录中 `Base`、`CrashReboot`、`ConcurrentRefund` 的 `Spec BFS` 耗时行来自仅安全性 `SPECIFICATION Spec` 运行，与按默认配置直接重跑的耗时口径不同。
+
 ```sh
 cd formal
 for c in \
