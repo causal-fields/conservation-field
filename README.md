@@ -2,7 +2,7 @@
 
 V2.2 在 `ConservationFieldV2` 中实现。它只用本地到账额度、请求计数、唤醒步数和消息顺序调配库存。当前实验同时运行五种机制，结果表中的 `ConservationFieldV2` 指 V2.2。V1、账本、网络模拟器、S1–S10 请求序列和统计口径均沿用 `c49f320`（`CentralLock` 同步修正了半双工双向可达法定人数检查）。冻结 V2.1 是本轮修改前的工作区版本。
 
-在此之上新增四项升级，详见[四项升级](#四项升级向量守恒场自适应-v3协议级形式化与真盘屏障多键共享通道)：耦合向量守恒场（含 2 节点反饥饿、3/4 节点去中心化 N 路合并、环形死锁因果秩获胜收敛、≥3 节点循环乒乓审计、检票/登车期区间图着色与 `V8a`/`V8b` 对照拆分）、参数自适应 V3（区分模型推导、启发式与调优参数，修复 `aj == 0` 末件保护与静默期 `credit_cut` 恢复）与 2 主种子 60 世界混沌模糊测试、零外部 `CONSTRAINT` 的协议级 TLA+ 活性（`MaxInFlight = 3`、纯 8 项弱公平 `FairSpec`、高供给参数化切片 `HighSupply` 与 `LyapunovDescentProp` 辅助下降，官方 Java `SANY2`/`TLC2` 与独立 Python 检查器 100% 状态图严格等价）、macOS `F_FULLFSYNC` 真盘屏障、X25519/HMAC 鉴权 UDP 与 1,000 SKU 64 位共享通道（含 RT6/RT7/RT8 防护及单键节点运行时两阶段坏盘冻结 + 严格多数派核销；此前独立的离线 `crypto_contract.go` Ed25519 子系统已移除）。`experiment.py` 取消 128 步退避上限改用无上限 2× 本地步数指数测距退避后重新冻结，其与 `blind_eval.py` 的 SHA-256 在盲测与混沌测试前后均未变化。各项的适用范围与未覆盖部分集中写在 [Honest Limitations](#honest-limitations适用边界与剩余限制)。
+在此之上新增四项升级，详见[四项升级](#四项升级向量守恒场自适应-v3协议级形式化与真盘屏障多键共享通道)：耦合向量守恒场（含 2 节点反饥饿、3/4 节点去中心化 N 路合并、环形死锁因果秩获胜收敛、≥3 节点循环乒乓审计、检票/登车期区间图着色与 `V8a`/`V8b` 对照拆分）、参数自适应 V3（区分模型推导、启发式与调优参数，修复 `aj == 0` 末件保护与静默期 `credit_cut` 恢复）与 2 主种子 60 世界混沌模糊测试、零外部 `CONSTRAINT` 的协议级 TLA+ 活性（`MaxInFlight = 3`、纯 8 项弱公平 `FairSpec`、高供给参数化切片 `HighSupply` 与 `LyapunovDescentProp` 辅助下降，官方 Java `SANY2`/`TLC2` 与独立 Python 检查器所列状态空间统计指标一致：总状态数、去重状态数、最大深度一致，未做逐状态/逐边同构验证）、macOS `F_FULLFSYNC` 真盘屏障、X25519/HMAC 鉴权 UDP 与 1,000 SKU 64 位共享通道（含 RT6/RT7/RT8 防护及单键节点运行时两阶段坏盘冻结 + 严格多数派核销；此前独立的离线 `crypto_contract.go` Ed25519 子系统已移除）。`experiment.py` 取消 128 步退避上限改用无上限 2× 本地步数指数测距退避后重新冻结，其与 `blind_eval.py` 的 SHA-256 在盲测与混沌测试前后均未变化。各项的适用范围与未覆盖部分集中写在 [Honest Limitations](#honest-limitations适用边界与剩余限制)。
 
 ## 仓库结构与一键验证矩阵
 
@@ -18,7 +18,7 @@ V2.2 在 `ConservationFieldV2` 中实现。它只用本地到账额度、请求�
 | [formal/](formal/) | TLA+ 账本与无预言机严格多数两阶段核销模型（含无冻结负对照），官方 Java `SANY2`/`TLC2` 与独立 Python BFS 100% 穷举一致 | `python3 -I formal/verify_bfs.py` | [Java TLC2 + Python BFS 5 配置一致记录](results/tla_verification.txt) |
 | [formal/verify_protocol_liveness.py](formal/verify_protocol_liveness.py) | 升级 #3：`MaxInFlight = 3`、零外部 `CONSTRAINT`、纯 8 项弱公平（Tarjan Streett SCC）、`LyapunovDescentProp` 辅助下降、10 个穷举切片（6 正 + 4 正交负对照，含 `HighSupply`）与 `FullMultiFault` 20,000 轨迹仿真，官方 Java `SANY2`/`TLC2` 与 Python 100% 一致 | `python3 -I formal/verify_protocol_liveness.py` | [Java TLC2 + Python 10 切片 + 仿真一致记录](results/tla_protocol_verification.txt) |
 
-[results/tla_verification.txt](results/tla_verification.txt) 与 [results/tla_protocol_verification.txt](results/tla_protocol_verification.txt) 同时记录了官方 Java `SANY2 Version 2.2` / `TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)`（OpenJDK 23.0.1 aarch64）与独立 Python 模型检查器的实测结果，全部 8 个正向穷举模型达到 **100.000000%** 状态图严格等价（不同状态数、生成状态数、最大深度逐项相同），全部 7 个负对照均一致捕获。如需用官方 Java TLC 复核，将 `TLA2TOOLS` 设为仓库外 `tla2tools.jar` 的绝对路径并运行以下命令（账本/核销模型 2 正退出码 0、3 负退出码 12）：
+[results/tla_verification.txt](results/tla_verification.txt) 与 [results/tla_protocol_verification.txt](results/tla_protocol_verification.txt) 同时记录了官方 Java `SANY2 Version 2.2` / `TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)`（OpenJDK 23.0.1 aarch64）与独立 Python 模型检查器的实测结果，全部 8 个正向穷举模型所列状态空间统计指标一致（总状态数、去重状态数、最大深度一致；未做逐状态/逐边同构验证），全部 7 个负对照均一致捕获。如需用官方 Java TLC 复核，将 `TLA2TOOLS` 设为仓库外 `tla2tools.jar` 的绝对路径并运行以下命令（账本/核销模型 2 正退出码 0、3 负退出码 12）：
 
 ```sh
 cd formal
@@ -259,7 +259,7 @@ S8 先用 55% 负载使节点成为净进口方。直接从 85% 开始时，V1 �
 
 [formal/](formal/) 用 TLA+ 描述账本状态转换，[Python BFS](formal/verify_bfs.py) 用标准库独立实现并穷举相同的有界模型。两个正模型均取 `N=3`、`Q=3`。基础模型累计转出上限为 3，核销模型为 2，单节点与全局补发敞口上限均为 1。`ConservationFieldWriteOff.tla` 已彻底移除偷读烧毁磁盘的 `WalUnspent(d)` 与 `~burned[j]` 预言机，改为严格多数派（`2 * Cardinality(S) > N`）、本地两阶段冻结（`ENFORCE_FREEZE=TRUE`）以及解耦的 `Consume` / `AttestConsumed`（使坏盘时存在真实未上报检查点缺口 `unattested_burn_gap`），并配有关闭冻结的负对照 `ConservationFieldWriteOff_NoFreeze.cfg`。
 
-官方 Java `SANY2 Version 2.2`（0 错误）+ `TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)`（OpenJDK 23.0.1 aarch64，10 workers）与独立 Python BFS（总耗时 `90.69 s`）在 [results/tla_verification.txt](results/tla_verification.txt) 中对全部 5 个配置实现了 **100.000000%** 状态图严格等价：
+官方 Java `SANY2 Version 2.2`（0 错误）+ `TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)`（OpenJDK 23.0.1 aarch64，10 workers）与独立 Python BFS（总耗时 `90.69 s`）在 [results/tla_verification.txt](results/tla_verification.txt) 中对全部 2 个正向穷举配置所列状态空间统计指标一致（总状态数、去重状态数、最大深度一致；未做逐状态/逐边同构验证），3 个负对照均一致捕获对应违规：
 
 | 正向配置 | Java TLC2 / Python BFS 不同状态数 | 生成状态数 | 深度 | 违规数 | 主要检查项与非空性观测 |
 |---|---:|---:|---:|---:|---|
@@ -350,7 +350,7 @@ V3 对 V2.2 在 60 个世界上的逐世界比较：误拒率 **20 胜 18 平 22
 
 模型为 2 节点 × 2 维资源（默认 `InitQuota = << <<2,1>>, <<0,1>> >>`，订单 `[1,1]` 捆绑），涵盖双单调 WAL、基于集合并集 `applied_refunds` 的并发幂等退票与 `RetryRefundRPC` 重试、崩溃清空易失 `recv` 后的累计重放愈合、无全局时钟的 `NodeStamp(i)`、`unacked_ctrl`/`need_ack` 重传、无除法叉积因果转移、严格 DAG 定向的二维互补合并与显式 `IdleStep`。公平性条件从早期的 4 强 + 4 弱精简为**纯 8 项弱公平**（`\A i \in Nodes : WF_vars(NodeProgress(i)) /\ WF_vars(NodeRetransmit(i)) /\ WF_vars(DeliverCtrlTo(i)) /\ WF_vars(DeliverAckTo(i))`），由官方 Java `TLC2`（`-lncheck final`）与[独立 Python 检查器](formal/verify_protocol_liveness.py)的 **Tarjan Streett SCC** 精确检验活性（`ConditionalDepletion`、`EventualQuiescence`）；纯物理离散 Lyapunov 势函数 `Φ`（`LyapunovDescentProp`）在全部 6 个正向切片上逐边核验严格单调下降（违规均为 0）。
 
-[results/tla_protocol_verification.txt](results/tla_protocol_verification.txt) 记录了官方 Java `SANY2 Version 2.2`（0 错误）+ `TLC2 Version 2026.12.16.022133` 与独立 Python 检查器（10 个穷举切片总耗时 `131.48 s`）对全部 **6 个正向穷举切片 100.000000% 状态图严格等价**、**4 个正交负对照全部一致捕获**，以及 `FullMultiFault` 20,000 轨迹仿真的实测结果：
+[results/tla_protocol_verification.txt](results/tla_protocol_verification.txt) 记录了官方 Java `SANY2 Version 2.2`（0 错误）+ `TLC2 Version 2026.12.16.022133` 与独立 Python 检查器（10 个穷举切片总耗时 `131.48 s`）对全部 **6 个正向穷举切片所列状态空间统计指标一致**（总状态数、去重状态数、最大深度一致；未做逐状态/逐边同构验证）、**4 个正交负对照全部一致捕获**，以及 `FullMultiFault` 20,000 轨迹仿真的实测结果：
 
 | 穷举切片配置（`MaxInFlight=3`，零外部 `CONSTRAINT`，纯 8-WF） | 不同状态数 | 生成状态数 | 深度 | 关键观测与结论（官方 Java TLC2 + Python 检查器） |
 |---|---:|---:|---:|---|
@@ -409,29 +409,29 @@ V3 对 V2.2 在 60 个世界上的逐世界比较：误拒率 **20 胜 18 平 22
 
 ## Honest Limitations（适用边界与剩余限制）
 
-- **形式化证明范围与验证工具**。虽然官方 Java `SANY2`/`TLC2` 已与独立 Python 检查器在全部 8 个正向穷举模型上达成 100.000000% 状态图严格等价、全部 7 个负对照一致捕获，且 `FullMultiFault` 已通过 TLC2 20,000 轨迹 / 1,212,303 状态仿真，但穷举结论仍仅覆盖有界小规模切片（`3 节点 × Q=3` 账本/核销模型，以及 `2 节点 × 2 维` 协议模型 6 正 + 4 负切片）。活性仍依赖有限故障/退票预算与纯 8 项弱公平假设（`LyapunovDescentProp` 仅作辅助性质，层级权重为选定的字典序系数）；`FullMultiFault` 为有界深度抽样仿真而非穷举；模型也尚未建立 Go/Python 实现到 TLA+ 模型的形式化精化证明。
+- **形式化证明范围与验证工具**。虽然官方 Java `SANY2`/`TLC2` 与独立 Python 检查器在全部 8 个正向穷举模型上所列状态空间统计指标一致（总状态数、去重状态数、最大深度一致；未做逐状态/逐边同构验证）、全部 7 个负对照一致捕获，且 `FullMultiFault` 已通过 TLC2 20,000 轨迹 / 1,212,303 状态仿真，但穷举结论仍仅覆盖有界小规模切片（`3 节点 × Q=3` 账本/核销模型，以及 `2 节点 × 2 维` 协议模型 6 正 + 4 负切片）。活性仍依赖有限故障/退票预算与纯 8 项弱公平假设（`LyapunovDescentProp` 仅作辅助性质，层级权重为选定的字典序系数）；`FullMultiFault` 为有界深度抽样仿真而非穷举；模型也尚未建立 Go/Python 实现到 TLA+ 模型的形式化精化证明。
 - **自适应 V3 与无上限测距退避的剩余权衡**。明确区分模型推导项、启发式项（`_edge_window()` 受经验下界 `e` 截断，可能高于 `T_rev / e`）、工程调优参数与保留结构常数，不宣称全面占优或“零常数”。V2.2 取消 128 步测距退避上限后，在长分区无重启的 `H4_staggered_islands` 场景中出现明显退化（全程误拒 `20.82%`、未售 `379.5` 件）；V3 通过断链恢复即时重置将 `H4` 误拒压回 `9.58%`（未售 `8.0`），并在 2 组主种子 60 个对抗世界的 Part B 上通过合并误拒率（`4.83%` 优于 V2.2 `5.14%`）与总未售（`3,169` 对 `3,156`，aggregate PASS），但严格逐世界门禁仍如实报告 `per-world=REGRESSION`（`3/60` 世界未售超出 `V2.2 + 1`，`3/60` 世界误拒超出 `2σ`；逐世界误拒 `20 胜 18 平 22 负`）；Part A 在 `S1 (+0.18pp)`、`S3 (+0.31pp)`、`S4 (+0.09pp)` 上略逊于 V2.2。V1 与 V2.2 在 Part B 中经 `DualMonotoneLedger` 适配层参评。
 - **多键引擎、WAL 与重启边界**。`multikey.go` 仍为独立于单键 `node.go` 的实现，**未实现**坏盘两阶段冻结（`FreezeDeadPeer`）或坏盘核销/补发契约；其静态 `(rank, nodeID)` 确定性优先级也尚未引入老化（aging）机制来消除极端长队列下的偏置。WAL 恢复允许安全截断最后一个有效 `RecordCommit` 之后的半写/非对齐/未提交尾帧，而任何已提交批次内部的损坏帧仍显式返回 `errCorrupt`（守住零静默损坏）；节点重启后在极短窗口内仍可能暂态接收同纪元迟到旧帧（由累计单调高水位幂等吸收，不产生超卖）。
-- **恢复、网络、硬件与离线治理边界**。负余额表明部分收款尚未重建，余额非负也不能证明所有历史收款已经到账；迟到旧包可能先到，分区期间无法收回已扣减转出。所有网络测试均在本机回环与故障代理上仿真，尚未在真实跨机房公网 WAN 下实测；1,000 SKU 与多键捆绑节点仍在同一测试进程内经本机回环 UDP 通信。`F_FULLFSYNC` 与 `fsync(2)` 数据仅来自单台 Apple Silicon（`go1.26.2 darwin/arm64`）APFS 内置盘，吞吐和延迟随系统负载波动，尚未做真实硬件断电（power-cut）或盘体损坏测试；非 darwin 平台两种屏障模式均使用 `os.File.Sync`。永久坏盘核销已在单键 `Node` 中提供本地两阶段冻结、严格多数派法定人数校验与级联 `ContingentSales` 隔离，但不包含在线 M-of-N 运维协调服务、HSM/KMS 密钥托管或独立的离线密码学签名凭据链（旧 `crypto_contract.go` 已移除）；无永久隔离时的敞口上限由运维设定，补偿契约需业务系统实际执行订单补偿。
-- **向量守恒场与规模**。向量守恒场（480/480 主运行）的区间图着色严格证明**检票/登车期零换座座位分配**（来自区段容量守恒），而非购票期固定选座；WAL 和崩溃仍为内存事件模拟，不含磁盘与 CPU 延迟，无全局 FIFO，贪心 `CentralLock` 非离线最优；在初始布局已均衡的 `V8b_balanced_layout` 上，`StaticVectorEscrow`（661 单）反超向量场（632 单，−29 单，1 胜 1 平 8 负），而 `V8a` 上向量场（617 单）虽大幅领先静态托管（+332 单）仍比 `CentralLock`（739 单）少 122 单；`V2` 线上字节比独立标量场高 +58.9%，固定输入重放一致不代表实时调度一致。整体原型使用固定成员（每节点 `O(N)` 条边，仿真全局审计 `O(N²)`），单键核心 `node.go` 与多键引擎 `multikey.go` 独立实现（已测至 3 节点 × 1,000 SKU 与 3 节点多键捆绑）；动态成员扩缩容与跨节点客户端下单重试幂等去重仍待实现。
+- **恢复、网络、硬件与离线治理边界**。负余额表明部分收款尚未重建，余额非负也不能证明所有历史收款已经到账；迟到旧包可能先到，分区期间无法收回已扣减转出。所有网络测试均在本机回环与故障代理上仿真，尚未在真实跨机房公网 WAN 下实测；1,000 SKU 与多键捆绑节点仍在同一测试进程内经本机回环 UDP 通信。`F_FULLFSYNC` 与 `fsync(2)` 数据仅来自单台 Apple Silicon（`go1.26.2 darwin/arm64`）APFS 内置盘，吞吐和延迟随系统负载波动，尚未做真实硬件断电（power-cut）或盘体损坏测试；非 darwin 平台两种屏障模式均使用 `os.File.Sync`。永久坏盘核销已在单键 `Node` 中提供本地两阶段冻结、严格多数派法定人数校验与级联 `ContingentSales` 隔离，但不包含在线 M-of-N 运维协调服务、HSM/KMS 密钥托管或独立的离线密码学签名凭据链（旧 `crypto_contract.go` 已移除）；无永久隔离时的敞口上限由运维设定，补偿契约需上层调用方实际执行额度核销与对账补偿。
+- **向量守恒场与规模**。向量守恒场（480/480 主运行）的区间图着色严格证明**检票/登车期零换座座位分配**（来自区段容量守恒），而非购票期固定选座；WAL 和崩溃仍为内存事件模拟，不含磁盘与 CPU 延迟，无全局 FIFO，贪心 `CentralLock` 非离线最优；在初始布局已均衡的 `V8b_balanced_layout` 上，`StaticVectorEscrow`（661 单）反超向量场（632 单，−29 单，1 胜 1 平 8 负），而 `V8a` 上向量场（617 单）虽大幅领先静态托管（+332 单）仍比 `CentralLock`（739 单）少 122 单；`V2` 线上字节比独立标量场高 +58.9%，固定输入重放一致不代表实时调度一致。整体原型使用固定成员（每节点 `O(N)` 条边，仿真全局审计 `O(N²)`），单键核心 `node.go` 与多键引擎 `multikey.go` 独立实现（已测至 3 节点 × 1,000 SKU 与 3 节点多键捆绑）；动态成员扩缩容与跨节点客户端扣减重试幂等去重仍待实现。
 
 ## 在 `causal-fields` 理论体系中的定位与关联仓库
 
 在 `causal-fields` 组织的**四基 / 四层因果（4-Base / 4-Layer Causality）**框架中，本仓库定位于面向**可互换标量/向量配额**的**通量守恒与回声因果基础层**：
 
-- **第 2 层（位置通量守恒）**：通过节点对之间单调递增的累计转出通道 `sent[i][j]`（及退票对应的 `returned` 通道）约束净通量，保证在任意异步乱序、丢包重传与崩溃重放下的总量守恒与零超卖。
+- **第 2 层（位置通量守恒）**：通过节点对之间单调递增的累计转出通道 `sent[i][j]`（及配额释放对应的 `returned` 通道）约束净通量，保证在任意异步乱序、丢包重传与崩溃重放下的总量守恒与零超额扣减。
 - **第 3 层（零时钟因果截断回声测距与多数派核销）**：无全局时钟、无墙钟、无主节点，仅凭因果截断回声测距感知链路往返与阻塞，并在永久坏盘时通过两阶段冻结与严格多数派法定人数收口核销敞口。
 
 ### 跨节点重试与幂等边界
 
-需要明确区分通道层幂等与客户端下单重试幂等的代数边界：
+需要明确区分通道层幂等与客户端资源配额扣减重试幂等的代数边界：
 
-- 节点间累计转出通道 `sent[i][j]` 依靠单调高水位 `max` 合并天然幂等，退票也已通过集合并集 `applied_refunds` 去重；但面向客户端扣减的**纯标量加法**（`1 + 1 = 2`）只满足交换律与结合律，**不满足幂等律**。
-- 因此，同一笔 `order_id` 在跨节点重试时，不能仅靠纯标量计数防重扣，而必须采用以下两种机制之一：
-  1. **键控幂等路由**：对同一 `order_id` 实施粘性路由（`order_id`-sticky routing）+ 节点本地 WAL 去重，并在故障切换（failover）时通过 `returned` 通道回收未生效或需撤销的扣减；
-  2. **键控并半格账本**：将账本从标量计数提升为以订单键索引的 `SoldMap[order_id] = qty` 并半格（join-semilattice）。由集合并基数次可加性 `|S_A ∪ S_B| <= |S_A| + |S_B|`，合并阶段严格保持零超卖，并自动愈合并发重试期间产生的重复预留。
-- **实现边界**：本仓库当前实现的是轻量化标量/向量计数账本（未实现 `SoldMap[order_id] = qty` 键控并半格账本）。
+- 节点间累计转出通道 `sent[i][j]` 依靠单调高水位 `max` 合并天然幂等，释放操作也已通过集合并集 `applied_refunds` 去重；但面向客户端资源配额扣减的**纯标量加法**（`1 + 1 = 2`）只满足交换律与结合律，**不满足幂等律**。
+- 因此，同一 `request_id`（幂等键）在跨节点重试时，不能仅靠纯标量计数防止重复扣减；要处理重复预留与幂等去重，需要区分两类工程机制及其约束：
+  1. **粘性路由与本地 WAL 去重**：对同一 `request_id` 实施粘性路由（`request_id`-sticky routing）+ 节点本地 WAL 去重。在原节点不可达或尚未完成对账期间，**严禁调用方盲目写入 `returned` 释放额度**（否则在原节点已落盘提交但响应丢失的场景下会直接导致超额扣减）；在 WAL 对账完成并确认原节点执行状态前，必须接受短暂的重复冻结窗口，仅在确认原扣减未生效或需显式撤回后，方可通过 `returned` 通道回收额度；
+  2. **键控集合并半格与显式释放归属**：将账本扩展为按幂等键索引的集合/映射并半格（join-semilattice），集合并操作仅负责对**请求身份（`request_id`）去重**，**不会自动退回或自动愈合跨节点并发重试产生的重复预留额度**。若要安全回收跨节点重复预留的物理配额，必须满足三项前置条件：显式的逐节点预留额度归属（per-node reservation attribution）、可验证的一次性释放凭据（single-release proof），以及在折叠回标量计数前的全集群同步对账（严禁在分区未愈合期间单边折叠或单边释放）。
+- **实现边界**：本仓库当前仅实现轻量化标量/向量计数账本，未实现按 `request_id` 索引的键控并半格账本、逐节点预留归属或一次性释放凭据协议。
 
 ### 关联仓库
 
-- **[causal-fields/causal-queue-field](https://github.com/causal-fields/causal-queue-field)**：姊妹仓库，将该范式推广为无主**因果消息队列（Causal Message Queue）**、**可取消延迟队列（Cancellable Delay Queue）**与**守恒背压场（Conserved Backpressure Field）**，并提供统一的理论蓝图与形式化规约（`THEORY.md`、`AXIOMS.md` 与 `CausalQueueField.tla`）。
+- **[causal-fields/causal-queue-field](https://github.com/causal-fields/causal-queue-field)**：同组织关联实验仓库，探索将无主因果守恒与单调状态转移范式扩展至因果消息传递、可撤回延迟任务调度与守恒背压控制场景，并维护共享理论文档与形式化规约（`THEORY.md`、`AXIOMS.md` 与 `CausalQueueField.tla`）。
