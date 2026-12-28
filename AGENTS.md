@@ -1,35 +1,37 @@
-# 仓库工程与文档规范
+**English** | [简体中文](docs/zh-CN/AGENTS.md)
 
-本文件约束本仓库内的所有代码实现、形式化规约、实测记录与技术文档。
+# Repository Engineering and Documentation Guidelines
 
-## 1. 文档诚实与表述边界
+This file governs all code, formal specifications, measurement records, and technical documentation in this repository.
 
-- 禁止撰写“替代某特定商业/开源中间件、消息队列、调度系统或数据库”的泛化对比、替代宣称或宣传性表述；只准确陈述本仓库的数据结构、协议机制、前置条件、实测范围与已知局限。
-- 保持严谨的分布式系统工程化术语，禁止概念偷换、以局部指标外推全局结论，或将未实现的设计设想写为既有能力。
-- 任何已知退化、边界限制、未覆盖故障模式与权衡代价必须集中、如实地披露在适用边界章节中。
+## 1. Documentation Honesty and Scope of Claims
 
-## 2. 领域无关（Domain-Agnostic）约束
+- Do not write generalized comparisons, replacement claims, or promotional statements asserting that this repository "replaces" any specific commercial or open-source middleware, message queue, scheduling system, or database. State only, and accurately, this repository's data structures, protocol mechanisms, preconditions, measured scope, and known limitations.
+- Use rigorous distributed-systems engineering terminology. Do not substitute one concept for another, extrapolate global conclusions from local metrics, or describe unimplemented design ideas as existing capabilities.
+- Every known regression, boundary limitation, uncovered failure mode, and trade-off cost must be disclosed in one place, truthfully, in the applicability-boundary section.
 
-- 理论阐述、公理定义、形式化规约与核心文档必须保持领域无关，统一使用通用分布式系统与工程术语（例如：资源配额/额度、请求 ID、实体 ID、幂等键、预留额度归属、一次性释放凭据、状态转移、延迟任务/撤回状态等）。
-- 不与特定业务领域（如订单、支付、取消订单、秒杀、电商等）强绑定；既有历史基准脚本中的场景命名仅作代码标识引用，不在新文档、理论定位与接口规范中引入或延续业务强绑定语义。
+## 2. Domain-Agnostic Constraints
 
-## 3. 证据等级与先验后写原则
+- Theoretical exposition, axiom definitions, formal specifications, and core documentation must remain domain-agnostic and consistently use general distributed-systems and engineering terminology (for example: resource quota/credit, request ID, entity ID, idempotency key, reserved-credit attribution, single-release proof, state transition, delayed task/withdrawn state).
+- Do not bind to any specific application domain (such as orders, payments, order cancellation, flash sales, or e-commerce). Scenario names in existing historical benchmark scripts may be cited only as code identifiers; do not introduce or perpetuate domain-bound semantics in new documentation, theoretical positioning, or interface specifications.
 
-- 严格区分以下四类验证等级，禁止混写或越级宣称：
-  1. 数学推导与代数性质分析；
-  2. 有界形式化穷举验证（如官方 `TLC2` 有界模型检验）；
-  3. 有界深度抽样仿真（如 `TLC2 -simulate`）；
-  4. 原型运行实测（Python/Go 仿真与单机回环测试）。
-- 所有状态数、轨迹数、退出码、基准指标与摘要哈希必须来自真实落盘的实测记录，禁止未验先报或凭推测补全数据。
-- 两个检查器的状态空间统计指标一致（总状态数、去重状态数、最大深度一致）必须如实表述为统计指标一致，**不得宣称为状态图严格同构或逐边等价**（除非实际完成了逐状态/逐边图同构证明）。
+## 3. Evidence Tiers and Verify-Before-Write
 
-## 4. 模型与实现一致性约束
+- Strictly distinguish the following four verification tiers; never mix them or claim a higher tier than was achieved:
+  1. Mathematical derivation and algebraic property analysis;
+  2. Bounded exhaustive formal verification (e.g., bounded model checking with the official `TLC2`);
+  3. Bounded-depth sampling simulation (e.g., `TLC2 -simulate`);
+  4. Prototype runtime measurement (Python/Go simulation and single-machine loopback tests).
+- Every state count, trace count, exit code, benchmark metric, and digest hash must come from measurement records actually written to disk. Do not report results before verifying them, and do not fill in data by speculation.
+- When two checkers agree on state-space statistics (total states, distinct states, and maximum depth all match), this must be stated truthfully as agreement of statistics. It **must not be claimed as strict state-graph isomorphism or edge-by-edge equivalence** (unless a state-by-state/edge-by-edge graph isomorphism proof has actually been completed).
 
-- 形式化模型中的全部边界前提（节点数、资源维数、在途上限、故障/释放预算、同步与时钟假设、公平性条件、线性一致外部依赖等）必须在文档中显式披露。
-- 新增或修改协议动作、安全不变量或活性假设时，须同步维护正向穷举配置与单开关负对照（确保每条关键保护机制均具备可复现的反例验证）。
-- 模型与原型代码之间的实现差异（例如标量/向量计数与键控并半格的边界、单键与多键引擎的独立实现范围、未建立形式化精化证明等）必须在文档中明确标注，禁止模糊带过。
+## 4. Model–Implementation Consistency
 
-## 5. 隐私与发布安全红线
+- Every boundary precondition of a formal model (node count, resource dimensionality, in-flight bound, fault/release budget, synchrony and clock assumptions, fairness conditions, linearizable external dependencies, etc.) must be explicitly disclosed in the documentation.
+- When adding or modifying protocol actions, safety invariants, or liveness assumptions, maintain both the positive exhaustive configurations and the single-switch negative controls in step (so that every critical protection mechanism has a reproducible counterexample check).
+- Implementation differences between the formal models and the prototype code (for example, the boundary between scalar/vector counters and a keyed join-semilattice, the separate implementation scopes of the single-key and multi-key engines, or the absence of a formal refinement proof) must be explicitly called out in the documentation and never glossed over.
 
-- 提交代码、文档、规约与实测日志前，必须扫描确认不存在以下内容：个人本机绝对路径、私人邮箱或真实姓名、内部公司/项目/主机名称、私网 IP 地址，以及任何密钥、Token 或凭据信息。
-- 仓库内的规范、脚本说明与文档须保持工具无关，不写入私有开发环境细节或特定私有工具/平台名称。
+## 5. Privacy and Publication Safety Redlines
+
+- Before committing code, documentation, specifications, or measurement logs, scan to confirm that none of the following are present: personal absolute local paths, private email addresses or real names, internal company/project/host names, private-network IP addresses, or any keys, tokens, or credentials.
+- Guidelines, script descriptions, and documentation in this repository must remain tool-agnostic and must not include private development-environment details or the names of specific private tools/platforms.
