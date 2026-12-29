@@ -35,3 +35,13 @@ This file governs all code, formal specifications, measurement records, and tech
 
 - Before committing code, documentation, specifications, or measurement logs, scan to confirm that none of the following are present: personal absolute local paths, private email addresses or real names, internal company/project/host names, private-network IP addresses, or any keys, tokens, or credentials.
 - Guidelines, script descriptions, and documentation in this repository must remain tool-agnostic and must not include private development-environment details or the names of specific private tools/platforms.
+
+## 6. Pure Field-Theory Anti-Degeneration Redlines
+
+Protocol designs, formal specifications, and prototype implementations must not drift into disguised coordination layers or conceal physical limits behind ad-hoc control patches. The following regressions are strictly prohibited:
+
+1. **No leader election or deterministic single-takeover-owner selection**: Recovery and quota/flux transfer must remain leaderless and symmetric, arbitrated strictly by monotonic fencing and single-outcome / conservation invariants without introducing leaders, master schedulers, or deterministic single takeover owners.
+2. **No storage-layer cross-replica write/persistence quorum gates**: Unreplicated single-node crash or unrecoverable local disk loss prior to peer propagation is an explicit physical boundary and must be disclosed honestly rather than masked by storage-layer write quorum coordination.
+3. **No unwired or test-only lifecycle mechanisms**: Do not add dead write-token leases, unexercised write-generation fences, or unit-test-only protocol mechanisms that are not exercised on real multi-process / runtime paths.
+4. **No mixing entity-scoped monotonic state into bucket-scoped horizon projection (`pi_W`)**: Keep entity-scoped monotonic state strictly separate from bucket-scoped horizon GC (`pi_W`); do not introduce resident exception tables, Pareto skylines, eager destructive state mutation during join, or $O(N^2)$ derived side-tables.
+5. **No hiding physical boundaries behind coordinator patches**: State-cardinality costs and physical fault boundaries must be disclosed directly rather than hidden behind unbounded history retention or implicit global coordinators.
