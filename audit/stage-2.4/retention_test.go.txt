@@ -1,0 +1,42 @@
+package field
+
+import (
+	"os"
+	"slices"
+	"testing"
+)
+
+func TestReleaseHistorySize(t *testing.T) {
+	c := MKConfig{ID: 0, N: 2, Keys: 2, Initial: []int64{1, 1}, Dir: scratch(t), Mode: ModeGroupCommit, Bootstrap: true}
+	n, err := OpenMulti(c)
+	check(t, err)
+	legs := []Leg{{0, 1}, {1, 1}}
+	for i := int64(1); i <= 128; i++ {
+		check(t, n.ConsumeGroup(i, legs))
+		check(t, n.ReleaseGroup(i))
+		if i != 1 && i != 32 && i != 128 {
+			continue
+		}
+		s, err := n.Snapshot()
+		check(t, err)
+		if !slices.Equal(s.Avail, c.Initial) || s.Backlog != 0 {
+			t.Fatal("net quota or backlog changed")
+		}
+		stat, err := os.Stat(mkPath(c))
+		check(t, err)
+		t.Logf("cycles=%d avail=%v backlog=%d Orders=%d Released=%d WAL_bytes=%d", i, s.Avail, s.Backlog, len(s.Orders), len(s.Released), stat.Size())
+	}
+	check(t, n.Close())
+	c.Bootstrap = false
+	n, err = OpenMulti(c)
+	check(t, err)
+	defer n.Close()
+	check(t, n.ConsumeGroup(1, legs))
+	check(t, n.ReleaseGroup(1))
+	s, err := n.Snapshot()
+	check(t, err)
+	if !slices.Equal(s.Consumed, []int64{128, 128}) || !slices.Equal(s.Consumed, s.Returned) {
+		t.Fatal("retry changed the counters")
+	}
+	t.Logf("after restart and retry ID 1: consumed=%v returned=%v Orders=%d Released=%d", s.Consumed, s.Returned, len(s.Orders), len(s.Released))
+}

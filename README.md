@@ -298,3 +298,5 @@ java -cp "$TLA2TOOLS" tlc2.TLC -workers 10 -simulate num=2000 -depth 60 -cleanup
 - **This repository** implements a fungible scalar/vector quota ledger. In 4-Base / 4-Layer Causality, layer 2 conserves flux via `sent[i][j]` and `returned`. Layer 3 uses leaderless echo ranging without wall time and single-key two-phase majority write-off.
 - [causal-fields/causal-queue-field](https://github.com/causal-fields/causal-queue-field) maintains the TLA+ queue and permit specification for causal messaging, withdrawable delayed tasks and conserved backpressure (`THEORY.md`, `AXIOMS.md`, `CausalQueueField.tla`).
 - [causal-fields/field-engine](https://github.com/causal-fields/field-engine) is a separate C++20 runtime prototype for causal scheduling and concurrency permits. No machine-checked refinement proof connects the formal specifications to this C++20 prototype.
+
+> The [offline write-off review](audit/stage-2.4/README.md) separates proof coverage, decision agreement and retained request history. The single-key prototype can reissue excess units when a nonzero edge is omitted from a strict majority. Ordinary local writes are outside this experiment.

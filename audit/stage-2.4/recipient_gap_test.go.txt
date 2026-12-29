@@ -1,0 +1,65 @@
+package field
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestRecipientAgreement(t *testing.T) {
+	for _, split := range []bool{false, true} {
+		t.Run(fmt.Sprintf("split_%v", split), func(t *testing.T) {
+			var n [3]*Node
+			root := scratch(t)
+			for i := range n {
+				n[i] = start(t, woConfig(i, len(n), root))
+			}
+			z, err := n[2].Seal(7)
+			check(t, err)
+			if len(z.Sales) != 0 {
+				t.Fatal("nonzero checkpoint")
+			}
+			check(t, n[2].Close())
+			var proofs []FreezeProof
+			for i := range 2 {
+				proof, err := n[i].FreezeDeadPeer(2)
+				check(t, err)
+				proofs = append(proofs, proof)
+			}
+			plan := WriteOffPlan{ClusterID: woCluster, N: 3, Dead: 2, Recipient: 0, Generation: 7, Initial: 20,
+				Checkpoint: 0, Amount: 20, Proofs: proofs, Final: true}
+			a, err := PlanWriteOff(plan)
+			check(t, err)
+			b := a
+			if split {
+				plan.Recipient = 1
+				b, err = PlanWriteOff(plan)
+				check(t, err)
+			}
+			t.Logf("proofs=%v recipients=[%d,%d] generation=%d", proofs, a.Recipient, b.Recipient, a.Generation)
+			c0, err := n[0].ApplyFencedWriteOff(a)
+			check(t, err)
+			c1, err := n[1].ApplyFencedWriteOff(b)
+			check(t, err)
+			_, e0 := n[0].ApplyFencedWriteOff(b)
+			_, e1 := n[1].ApplyFencedWriteOff(a)
+			t.Logf("local reissues=[%d,%d], second applies=[%v,%v]", c0.Reissued, c1.Reissued, e0, e1)
+			if e0 != ErrContract || e1 != ErrContract {
+				t.Fatal("expected local rejection")
+			}
+			var total int64
+			var byNode []int64
+			for i := range 2 {
+				check(t, n[i].Consume(100+int64(i), state(t, n[i]).Available))
+				check(t, n[i].Close())
+				l, err := AuditWAL(woConfig(i, 3, root).Dir, i, 3, 20)
+				check(t, err)
+				total += l.Consumed
+				byNode = append(byNode, l.Consumed)
+			}
+			t.Logf("consumed from WAL=%v, total=%d, initial=60", byNode, total)
+			if total > 60 {
+				t.Errorf("consumption exceeds initial quota by %d", total-60)
+			}
+		})
+	}
+}

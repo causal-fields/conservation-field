@@ -298,3 +298,5 @@ java -cp "$TLA2TOOLS" tlc2.TLC -workers 10 -simulate num=2000 -depth 60 -cleanup
 - **本仓库**实现可互换标量/向量配额账本。在四基 / 四层因果（4-Base / 4-Layer Causality）中，第 2 层以 `sent[i][j]`、`returned` 约束通量守恒，第 3 层涵盖不读墙钟的无主回声测距和单键两阶段多数派核销。
 - [causal-fields/causal-queue-field](https://github.com/causal-fields/causal-queue-field) 维护队列与许可的 TLA+ 规约，涵盖因果消息、可撤回延迟任务与守恒背压（`THEORY.md`、`AXIOMS.md`、`CausalQueueField.tla`）。
 - [causal-fields/field-engine](https://github.com/causal-fields/field-engine) 是独立的 C++20 运行时原型，验证因果调度与并发许可。形式规约与该 C++20 原型之间尚无经机器检查的精化证明。
+
+> [核销与历史状态复核](audit/stage-2.4/README.md)区分边证明覆盖、补发决定一致性和请求历史。单键离线核销的严格多数若漏掉非零边，可能超额补发。普通本地写入不在该反例范围内。

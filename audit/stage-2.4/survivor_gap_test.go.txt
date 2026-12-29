@@ -1,0 +1,72 @@
+package field
+
+import (
+	"fmt"
+	"testing"
+)
+
+// Use the repository's node/WAL helpers and the exported single-key API.
+func TestSurvivorProofCoverage(t *testing.T) {
+	for _, count := range []int{4, 3} {
+		t.Run(fmt.Sprintf("proofs_%d", count), func(t *testing.T) {
+			var n [5]*Node
+			root := scratch(t)
+			for i := range n {
+				n[i] = start(t, woConfig(i, len(n), root))
+			}
+			p, err := n[4].Transfer(3, 1)
+			check(t, err)
+			_, err = n[3].Receive(p)
+			check(t, err)
+			check(t, n[3].Consume(103, 21))
+			z, err := n[4].Seal(7)
+			check(t, err)
+			if len(z.Sales) != 0 {
+				t.Fatal("nonzero checkpoint")
+			}
+			check(t, n[4].Close())
+			var proofs []FreezeProof
+			for i := range 4 {
+				proof, err := n[i].FreezeDeadPeer(4)
+				check(t, err)
+				proofs = append(proofs, proof)
+			}
+			t.Logf("all frozen, proofs=%+v", proofs)
+			plan := WriteOffPlan{ClusterID: woCluster, N: 5, Dead: 4, Recipient: 0, Generation: 7, Initial: 20,
+				Checkpoint: 0, Amount: 20, Proofs: proofs[:count], Final: true}
+			cut, err := PlanWriteOff(plan)
+			t.Logf("submitted=%d, request=20, err=%v", count, err)
+			if count == 4 {
+				if err != ErrContract {
+					t.Fatal("expected upper=19")
+				}
+				plan.Amount = 19
+				cut, err = PlanWriteOff(plan)
+			}
+			check(t, err)
+			for _, i := range []int{1, 2, 3, 0} {
+				if i == 3 && count == 3 {
+					continue
+				}
+				_, err := n[i].ApplyFencedWriteOff(cut)
+				check(t, err)
+			}
+			for i := range 3 {
+				check(t, n[i].Consume(100+int64(i), state(t, n[i]).Available))
+			}
+			var total int64
+			var byNode []int64
+			for i := range 4 {
+				check(t, n[i].Close())
+				l, err := AuditWAL(woConfig(i, 5, root).Dir, i, 5, 20)
+				check(t, err)
+				total += l.Consumed
+				byNode = append(byNode, l.Consumed)
+			}
+			t.Logf("reissue=%d, consumed from WAL=%v, total=%d, initial=100", cut.Amount, byNode, total)
+			if total > 100 {
+				t.Errorf("consumption exceeds initial quota by %d", total-100)
+			}
+		})
+	}
+}

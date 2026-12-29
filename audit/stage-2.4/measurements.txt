@@ -1,0 +1,78 @@
+go version go1.26.6 linux/amd64
+
+[Control] go test -race -count=1 -v -run ^Test(PermanentDiskBurnContracts|CascadingWriteOffContingentRetry|FreezePreventsInFlightOversell|ContingentSalesIsolatedOnCascadingFailure|FreezeClearsHealingOnRebootedSurvivor|MajorityWriteOffRejectsMinorityAndRetiredPadding)$ .
+=== RUN   TestPermanentDiskBurnContracts
+=== RUN   TestPermanentDiskBurnContracts/A_fenced_final_false
+    writeoff_test.go:164: SIGKILL + WAL removed, upper=22 checkpoint=4 proven=0 unknown=18 written_off=18 reissued=0 survivor_sales=38 mass=60/60 oversell=0 rejected_zombie=true
+=== RUN   TestPermanentDiskBurnContracts/A_fenced_final_true
+    writeoff_test.go:164: SIGKILL + WAL removed, upper=22 checkpoint=7 proven=15 unknown=0 written_off=5 reissued=10 survivor_sales=48 mass=60/60 oversell=0 rejected_zombie=true
+=== RUN   TestPermanentDiskBurnContracts/B_snapshot_zombie
+    writeoff_test.go:263: upper=17 contingent=8 used=7 zombie_sales=15 overlap=5 <= exposure=8 CompensationContract(order,units)=[{202 2} {203 3}] net_mass=60/60 silent_corruption=0
+--- PASS: TestPermanentDiskBurnContracts (1.19s)
+    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_false (0.02s)
+    --- PASS: TestPermanentDiskBurnContracts/A_fenced_final_true (0.02s)
+    --- PASS: TestPermanentDiskBurnContracts/B_snapshot_zombie (0.00s)
+=== RUN   TestCascadingWriteOffContingentRetry
+    writeoff_test.go:366: cascade(N=5): dead4(4/5) upper=25 reissued=10 -> node0 sold=20; dead0(3/5) PriorReissued=10 upper=25 checkpoint=20 contingent=4 used=4 retries_booked_once=true
+--- PASS: TestCascadingWriteOffContingentRetry (0.00s)
+=== RUN   TestFreezePreventsInFlightOversell
+--- PASS: TestFreezePreventsInFlightOversell (0.00s)
+=== RUN   TestContingentSalesIsolatedOnCascadingFailure
+--- PASS: TestContingentSalesIsolatedOnCascadingFailure (0.00s)
+=== RUN   TestFreezeClearsHealingOnRebootedSurvivor
+--- PASS: TestFreezeClearsHealingOnRebootedSurvivor (0.00s)
+=== RUN   TestMajorityWriteOffRejectsMinorityAndRetiredPadding
+--- PASS: TestMajorityWriteOffRejectsMinorityAndRetiredPadding (0.00s)
+PASS
+ok  	conservation-field/go-proto	2.230s
+[Control] exit=0 baseline_match=True
+
+[C1] go test -race -count=1 -v -run ^Test(SurvivorProofCoverage)$ .
+=== RUN   TestSurvivorProofCoverage
+=== RUN   TestSurvivorProofCoverage/proofs_4
+    survivor_gap_test.go:34: all frozen, proofs=[{Survivor:0 Dead:4 ToDead:0 FromDead:0} {Survivor:1 Dead:4 ToDead:0 FromDead:0} {Survivor:2 Dead:4 ToDead:0 FromDead:0} {Survivor:3 Dead:4 ToDead:0 FromDead:1}]
+    survivor_gap_test.go:38: submitted=4, request=20, err=invalid or already applied offline contract
+    survivor_gap_test.go:66: reissue=19, consumed from WAL=[39 20 20 21], total=100, initial=100
+=== RUN   TestSurvivorProofCoverage/proofs_3
+    survivor_gap_test.go:34: all frozen, proofs=[{Survivor:0 Dead:4 ToDead:0 FromDead:0} {Survivor:1 Dead:4 ToDead:0 FromDead:0} {Survivor:2 Dead:4 ToDead:0 FromDead:0} {Survivor:3 Dead:4 ToDead:0 FromDead:1}]
+    survivor_gap_test.go:38: submitted=3, request=20, err=<nil>
+    survivor_gap_test.go:66: reissue=20, consumed from WAL=[40 20 20 21], total=101, initial=100
+    survivor_gap_test.go:68: consumption exceeds initial quota by 1
+--- FAIL: TestSurvivorProofCoverage (0.00s)
+    --- PASS: TestSurvivorProofCoverage/proofs_4 (0.00s)
+    --- FAIL: TestSurvivorProofCoverage/proofs_3 (0.00s)
+FAIL
+FAIL	conservation-field/go-proto	0.011s
+FAIL
+[C1] exit=1 baseline_match=True
+
+[C2] go test -race -count=1 -v -run ^Test(RecipientAgreement)$ .
+=== RUN   TestRecipientAgreement
+=== RUN   TestRecipientAgreement/split_false
+    recipient_gap_test.go:38: proofs=[{0 2 0 0} {1 2 0 0}] recipients=[0,0] generation=7
+    recipient_gap_test.go:45: local reissues=[20,0], second applies=[invalid or already applied offline contract,invalid or already applied offline contract]
+    recipient_gap_test.go:59: consumed from WAL=[40 20], total=60, initial=60
+=== RUN   TestRecipientAgreement/split_true
+    recipient_gap_test.go:38: proofs=[{0 2 0 0} {1 2 0 0}] recipients=[0,1] generation=7
+    recipient_gap_test.go:45: local reissues=[20,20], second applies=[invalid or already applied offline contract,invalid or already applied offline contract]
+    recipient_gap_test.go:59: consumed from WAL=[40 40], total=80, initial=60
+    recipient_gap_test.go:61: consumption exceeds initial quota by 20
+--- FAIL: TestRecipientAgreement (0.00s)
+    --- PASS: TestRecipientAgreement/split_false (0.00s)
+    --- FAIL: TestRecipientAgreement/split_true (0.00s)
+FAIL
+FAIL	conservation-field/go-proto	0.021s
+FAIL
+[C2] exit=1 baseline_match=True
+
+[C3] go test -race -count=1 -v -run ^Test(ReleaseHistorySize)$ .
+=== RUN   TestReleaseHistorySize
+    retention_test.go:27: cycles=1 avail=[1 1] backlog=0 Orders=1 Released=1 WAL_bytes=234
+    retention_test.go:27: cycles=32 avail=[1 1] backlog=0 Orders=32 Released=32 WAL_bytes=3582
+    retention_test.go:27: cycles=128 avail=[1 1] backlog=0 Orders=128 Released=128 WAL_bytes=13950
+    retention_test.go:41: after restart and retry ID 1: consumed=[128 128] returned=[128 128] Orders=128 Released=128
+--- PASS: TestReleaseHistorySize (0.01s)
+PASS
+ok  	conservation-field/go-proto	1.018s
+[C3] exit=0 baseline_match=True
+all_baseline_observations_matched=True
