@@ -1,0 +1,13 @@
+samples=3,8,15 sent=15 receipts=lost|delivered
+length prefixes different fully_received_but_unconfirmed incomplete
+0 1 0 0 1
+1 6 3 1 4
+2 36 12 7 16
+3 216 50 37 64
+4 1296 208 175 256
+total 1555 273 220 341
+forced_final_15: all received=15; successful receipt also confirms 15
+lost_receipt: empty and full delivery both allow confirmed=0
+duplicate_15: max=15 naive_sum=30
+receiver_reset_before_new_epoch_report: gap=15 estimate=0
+checks=PASS
