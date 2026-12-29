@@ -19,7 +19,7 @@ Java `TLC2` 与独立 Python 检查器在 8 个有界正向模型上统计一致
 python3 -I blind_eval.py --freeze-sha256 548128c952b358cd737e3d4cffeabbc79c8856a4a0935aa914a6b3445463f91b
 ```
 ## 账本与 V2.2 控制律
-节点消费或转出前先检查 `avail(i) = init[i] + sum(recv[i]) - sum(sent[i]) - consumed[i]`，写 WAL 后再应用。断联不回收转出，接收方按 `max` 合并累计到账，重复、乱序不重复入账。重启恢复 `consumed` 和 `sent`，递增 `epoch`，清空易失的 `recv`、探针和缓存。负余额期间暂停消费与转出，等待重放补足。
+节点消费或转出前先检查 `avail(i) = init[i] + sum(recv[i]) - sum(sent[i]) - consumed[i]`，写 WAL 后再应用。暂时离线、丢包和分区只影响本地可见性。有向通量 `S_ij - R_ji`（累计转出减累计到账）仍计入全局守恒式。只要 WAL 完好，恢复通信后累计重放一旦送达，接收方按 `max` 补齐到账，无需核销。重启恢复 `consumed` 和 `sent`，递增 `epoch`，清空易失的 `recv`、探针和缓存。负余额期间暂停消费与转出，等待重放补足。
 - **审计。** 每次消费、转出、到账变化、崩溃、重启和结束时检查 `0 <= recv[i][j] <= sent[j][i]` 与 `consumed[i] + sum(sent[i]) <= init[i] + sum(max_recv[i])`。独立记录的 `max_recv` 跨崩溃保留实际交付历史，只供审计。
 - **守恒。** 以独立提交记录核对 `sum(avail) + sum(sent - transpose(recv)) + sold == Q` 和 `sum(consumed) == sold`。独立持久化高水位 `wal_consumed_hist`、`wal_sent_hist` 能发现等式漏检的回退，包括丢失单笔未送达的转出。
 - **调度。** 仿真器按 `τᵢ(t) = offsetᵢ + rateᵢ × t` 调度，默认每 20 ms 本地时间唤醒。节点每 2 步计算一次，低水位脉冲或空仓报告可提前触发。控制器和账本不读取物理时刻、时钟倍率、全局余额、末 5% 统计窗口或场景编号。决策无需选主、租约、集中协调或全局时间屏障。
@@ -153,7 +153,7 @@ S、H 表均为跨种子均值，顺序为 **V1 → 冻结 V2.1 → V2.2**。`�
 - **测距。** `TestWANHighRTTRangingConvergence` 在 300 ms RTT（`rate=2.5`）下用退避与即时二次探针，1.354 秒收敛，热点扣减 48 笔，共 60/60，转移 29 件。`TestSingleKeyAlreadyRangedRTTJumpReconverges` 在 6 ms（`w=1.0/1.0`）→ 300 ms 时重置 `ranged=false`，903 ms 重收敛（`w=37.0/37.0`），687 ms 完成 60 笔热点扣减（共 80/80，转移 56 件，合规 225/225）。两组均无泄漏或超扣。
 - **丢包与偏斜。** `TestHeterogeneousStepRateRangingAndRTTJump` 覆盖 `8x_asymmetric_no_odd_probe_drop`（奇数回声延后不误判断链）和 `4x_asymmetric_midrun_rtt_jump`（跳变后重收敛），无停滞、超扣或泄漏。`TestDroppedSteadyStateAndHealingPacketsNoStall` 验证稳态控制包与重启恢复包丢失后补发收敛。
 - **直连。** `TestUDPSpoofRejectionDirectRoutesAndLowWaterPulse` 在 3 节点拦截 4 个伪造包（`Epoch=999999, S=1000000`），`minted=0, deafened=false`，扣减 45/45，`recv0=[0,15,15]`。唤醒间隔 50 ms，低水位 `PL` 仅用 3.376 ms 发出。
-- **隔离。** `SIGKILL` 后删除 WAL 目录模拟坏盘，重启不得重领初始额度。存活方先用 `FreezeDeadPeer` 持久化 `RecordFreezeDead`，再由严格多数（`2 * len(Survivors) > N`）持久化隔离记录，防止重启后旧节点接入或重复补发。检查点仅证明已消费下界，最终封账才能确定余额。
+- **隔离。** 仅在本地账本证据全部永久丢失时才做离线核销。测试在 `SIGKILL` 后删除 WAL 目录模拟这种故障，重启不得重领初始额度。各参与方用 `FreezeDeadPeer` 持久化冻结边计数并拒绝迟到转移。检查点只证明已扣减量的下界，最终封账确定扣减量，[补发还要求完整证据和唯一决定](#limits)。
 
 | 有永久隔离的凭据 | 节点额度上界 | 已消费检查点 | 可证未消费 | 未知 | 核销 | 补发 | 存活节点扣减 | 总量核对 | 超额扣减 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -287,7 +287,10 @@ java -cp "$TLA2TOOLS" tlc2.TLC -workers 10 -simulate num=2000 -depth 60 -cleanup
 ## Honest Limitations（适用边界） <a name="limits"></a>
 - **形式化范围。** 代数推导、有界穷举、有界深度抽样、原型实测是四类独立证据。8 个正模型的生成状态数、去重状态数和最大深度一致，未做逐状态、逐边同构证明。双方均检出 7 个负对照。Java 在 3/6（`DropDup`、`FaultRefund`、`HighSupply`）检查 `FairSpec` 与 4 项性质，对 `FullMultiFault` 仅抽样。另 3/6（`Base`、`CrashReboot`、`ConcurrentRefund`）由 Java 检查安全性，Python 检查 8-WF 活性与 `LyapunovDescentProp`。活性依赖有限故障与释放、弱公平及全局重传守卫。辅助 `Φ` 使用选定的字典序权重。原子步 `BurnDiskFenced`、`FencedWriteOff`、`AttestConsumed` 假设外部线性一致性和不可逆隔离。Go 和 Python 尚无形式化精化证明。
 - **控制权衡。** 无上限退避会拖慢无重启的 H4 恢复。H1 受非对称影响，S3、H2 有恢复延迟，S4、S7 有尾盘误拒。V3 仍含启发式和调优参数。Part A 在 S1/S3/S4 退化。Part B 合并与汇总通过，逐世界仍为 `per-world=REGRESSION`（剩余 3/60，误拒 3/60）。
-- **引擎与 WAL。** 仅单键 `node.go` 实现 `FreezeDeadPeer`、核销和补发。独立的 `multikey.go` 缺少这些能力及优先级老化，长队列可能偏置。只可截断未提交尾部，已提交损坏返回 `errCorrupt`。重启后同代迟到帧可能短暂先到，由单调高水位幂等吸收。
+- **核销证据。** [Go 原型](go-proto/writeoff.go)向普通余额补发正数额度，须不可逆隔离故障节点、确认最终检查点（`Final`），并收齐[隔离集完整补集](formal/ConservationFieldWriteOff.tla#L147-L159)中所有存活节点的冻结证明。存活方须占严格多数（`2 * len(Survivors) > N`），即使过半，缺一份证明也要等。级联核销须明确列出此前已核销的节点，提供经核实的冻结到账量，零值也须明确。各参与方核对本地历史核销记录，调用方负责核实远端证明和历史金额。证明不齐时，严格多数仍可零补发封账，或在合约额度内单独记入可补偿额度（`Compensable`）。总敞口由调用方限制。
+- **决定唯一性。** 应用前须由外部给出唯一、可线性化的决定，绑定同一次故障、代际、冻结计数、接收方和额度。Go 仅在本地防重。缺少外部保证时，两名接收方可能凭同一组证明各自接受冲突决定并入账。
+- **历史状态。** 即使净占用归零，多键引擎仍保留请求分量和释放标记，供重试去重。状态规模随历史不同请求 ID 数及其分量总数增长，尚未实现有界回收。
+- **引擎与 WAL。** 仅单键[核销接口](go-proto/writeoff.go)实现 `FreezeDeadPeer`、核销和补发。独立的 `multikey.go` 缺少这些能力及优先级老化，长队列可能偏置。只可截断未提交尾部，已提交损坏返回 `errCorrupt`。重启后同代迟到帧可能短暂先到，由单调高水位幂等吸收。
 - **恢复与运维。** 余额非负不能证明重放完整，分区时转出无法回收。未传播状态可能随坏盘丢失。仅测回环网络（多键同进程）和单台 Apple Silicon 内置 APFS 盘，未测真实跨机房 WAN、断电或物理损坏。非 darwin 两种屏障均用 `os.File.Sync`。无在线 M-of-N 服务、HSM/KMS 托管或离线 Ed25519 凭据链（已移除 `crypto_contract.go`）。无永久隔离时由运维设敞口上限，调用方须执行核销和补偿。
 - **向量与规模。** 着色只在执行期分配连续槽位，受理时不预锁。模拟 WAL 与崩溃不含 CPU、磁盘延迟。无全局 FIFO，贪心 `CentralLock` 不保证离线最优。V8b 静态托管领先，V8a 落后于 `CentralLock`，V2 流量增加 58.9%。固定重放一致不能推断实时一致。成员固定，每节点 `O(N)` 条边，仿真全局审计 `O(N²)`。多键测至 3 节点 × 1,000 键和 3 节点绑定。未实现动态成员与跨节点客户端去重。
 ## 跨节点重试

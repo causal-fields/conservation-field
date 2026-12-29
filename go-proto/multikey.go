@@ -488,10 +488,9 @@ type MKState struct {
 // rebuilt from cumulative counters.
 type mkPeer struct {
 	epoch                     uint64
-	q                         []uint64
-	dem, rank, avail, recv    []int64 // the peer's latest causal cut per key; recv is its Recv from us
-	known                     []bool  // the peer has reported its Avail for the key
-	advDem, advRank, advAvail []int64 // our last advertisement to the peer; advAvail -1 = never
+	q                         []uint64 // latest control sequence per key, zero until reported in this epoch
+	dem, rank, avail, recv    []int64  // the peer's latest causal cut per key; recv is its Recv from us
+	advDem, advRank, advAvail []int64  // our last advertisement to the peer; advAvail -1 = never
 	lastKey                   []int64
 	planeOpen                 []bool
 	demKeys, echo             map[uint32]struct{}
@@ -575,7 +574,11 @@ func newMKEngine(c MKConfig, l MKLedger, syncs int64) *mkEngine {
 	e := &mkEngine{MKLedger: l, cfg: c, need: make([]int64, c.Keys), recv: make([][]int64, c.N), syncs: syncs, peers: make([]mkPeer, c.N), claimNeed: map[uint32]int64{}, holdNeed: map[uint32]int64{}, holdSince: map[uint32]int64{}}
 	for j := range c.N {
 		e.recv[j] = row(0)
-		e.peers[j] = mkPeer{q: make([]uint64, c.Keys), dem: row(0), rank: row(0), avail: row(0), recv: row(0), known: make([]bool, c.Keys), advDem: row(0), advRank: row(0), advAvail: row(-1), lastKey: row(0), planeOpen: make([]bool, c.Keys), demKeys: map[uint32]struct{}{}, echo: map[uint32]struct{}{}, probeStep: math.MinInt64 / 2, backoff: mkBackoffMin}
+		e.peers[j] = mkPeer{q: make([]uint64, c.Keys), dem: row(0), rank: row(0), avail: row(0), recv: row(0), advDem: row(0), advRank: row(0), advAvail: row(-1), demKeys: map[uint32]struct{}{}, echo: map[uint32]struct{}{}, probeStep: math.MinInt64 / 2, backoff: mkBackoffMin}
+		if c.PerKeyPlanes {
+			e.peers[j].lastKey = row(0)
+			e.peers[j].planeOpen = make([]bool, c.Keys)
+		}
 		if j != c.ID && l.Epoch > 1 {
 			// Volatile receipts were lost: until this peer has replayed its
 			// cumulative Sent to this incarnation, availability under-reports.
@@ -672,7 +675,7 @@ func (e *mkEngine) allKnown(k uint32) bool {
 			continue
 		}
 		p := &e.peers[j]
-		if p.epoch != 0 && !p.known[k] && !e.peerSilent(p) {
+		if p.epoch != 0 && p.q[k] == 0 && !e.peerSilent(p) {
 			unknown = true
 			break
 		}
@@ -844,8 +847,10 @@ func (e *mkEngine) delta(j int, k uint32) KeyDelta {
 	dem, rank := e.advert(k)
 	avail := max(0, e.Avail(k))
 	p.advDem[k], p.advRank[k], p.advAvail[k] = dem, rank, avail
-	p.planeOpen[k] = true
-	p.lastKey[k] = e.step
+	if e.cfg.PerKeyPlanes {
+		p.planeOpen[k] = true
+		p.lastKey[k] = e.step
+	}
 	return KeyDelta{KeyID: k, Sent: uint64(e.Sent[j][k]), Recv: uint64(e.recv[j][k]), Ack: uint64(p.recv[k]), Avail: avail, Dem: uint64(dem), Rank: uint64(rank)}
 }
 func (e *mkEngine) frame(j int, deltas []KeyDelta, probe bool) MultiKeyFrame {
@@ -958,7 +963,6 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 		clear(p.dem)
 		clear(p.rank)
 		clear(p.avail)
-		clear(p.known)
 		clear(p.demKeys)
 		clear(p.advDem)
 		clear(p.advRank)
@@ -986,14 +990,13 @@ func (e *mkEngine) receive(f MultiKeyFrame) error {
 		k := d.KeyID
 		advanced := false
 		if s := int64(d.Sent); s > e.recv[j][k] {
-			e.stats.CreditedUnits += s - e.recv[j][k]
 			e.recv[j][k] = s
 			advanced = true
 		}
 		// Control fields from one delta form a single consistent cut at j.
 		if current && f.Q > p.q[k] {
 			p.q[k] = f.Q
-			p.dem[k], p.rank[k], p.avail[k], p.known[k] = int64(d.Dem), int64(d.Rank), d.Avail, true
+			p.dem[k], p.rank[k], p.avail[k] = int64(d.Dem), int64(d.Rank), d.Avail
 			p.recv[k] = max(p.recv[k], int64(d.Recv))
 			if d.Dem > 0 {
 				p.demKeys[k] = struct{}{}
@@ -1320,6 +1323,9 @@ func (m *MultiNode) Snapshot() (s MKState, err error) {
 		for j := range e.N {
 			s.Sent[j] = slices.Clone(e.MKLedger.Sent[j])
 			s.Recv[j] = slices.Clone(e.recv[j])
+			for _, received := range s.Recv[j] {
+				s.Stats.CreditedUnits += received
+			}
 			s.Healing[j] = e.peers[j].healing
 			s.RTT[j] = e.peers[j].rtt
 		}

@@ -513,9 +513,6 @@ func (e *engine) control(targets []int) {
 			e.coalesced++
 		}
 		b.served = key{b.k.epoch, b.dq}
-		if b.unacked < 0 {
-			b.unacked = e.step
-		}
 		free -= d
 		if !slices.Contains(targets, c.j) {
 			e.emit(c.j, ST, false)

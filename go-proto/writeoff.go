@@ -8,17 +8,18 @@ import (
 
 // FenceTombstone is the Phase-2 write-off cut built from Phase-1 FreezeProofs
 // collected from a strict majority of cluster members (2 * len(Survivors) > N).
-// Every surviving node retires its edge to Dead; only the named Recipient books
-// the checkpoint, write-off, and any reissued or contingent capacity.
+// Each participant retires its edge to Dead. Only Recipient books the cut.
+// Callers must supply one externally linearized decision for the same loss.
+// Freeze proofs alone do not bind the recipient or amount.
 //
-// Final requires out-of-band confirmation that Dead's sales stopped at
-// Checkpoint. Without Final, a compensable cut isolates reissued capacity in
-// ContingentSales until reconciled against a sealed ZombieReport.
+// Final requires external confirmation that Dead stopped consuming at
+// Checkpoint. Ordinary reissue also requires every surviving peer's proof.
+// Compensable credit stays separate until reconciliation with a ZombieReport.
 type FenceTombstone struct {
 	ClusterID                                              string
 	Dead, Recipient                                        int
 	Generation, Initial, PriorReissued, Checkpoint, Amount int64
-	Survivors                                              []int
+	Survivors, PriorFencedDead                             []int
 	ToDead, FromDead                                       []int64
 	Final, Compensable                                     bool
 }
@@ -33,14 +34,16 @@ type FreezeProof struct {
 	FromDead int64
 }
 
-// WriteOffPlan gathers Phase-1 FreezeProofs from live survivors and optional
-// previously frozen edge totals for already-written-off peers (for cascading
-// failures) to construct a validated strict-majority FenceTombstone.
+// WriteOffPlan gathers live proofs and prior frozen counters. For ordinary
+// reissue, list previously written-off peers in PriorFencedDead and supply
+// their attested PriorFromDead totals, including zeros. Omitted PriorToDead
+// contributes no credit. The caller must verify historical counters.
 type WriteOffPlan struct {
 	ClusterID                                              string
 	N, Dead, Recipient                                     int
 	Generation, Initial, PriorReissued, Checkpoint, Amount int64
 	Proofs                                                 []FreezeProof
+	PriorFencedDead                                        []int
 	PriorToDead, PriorFromDead                             []int64
 	Final, Compensable                                     bool
 }
@@ -71,7 +74,7 @@ func PlanWriteOff(p WriteOffPlan) (FenceTombstone, error) {
 		}
 		copy(toDead, p.PriorToDead)
 	}
-	if len(p.PriorFromDead) > 0 {
+	if len(p.PriorFromDead) > 0 || len(p.PriorFencedDead) > 0 {
 		if len(p.PriorFromDead) != p.N {
 			return FenceTombstone{}, ErrContract
 		}
@@ -90,19 +93,20 @@ func PlanWriteOff(p WriteOffPlan) (FenceTombstone, error) {
 	}
 	slices.Sort(survivors)
 	t := FenceTombstone{
-		ClusterID:     p.ClusterID,
-		Dead:          p.Dead,
-		Recipient:     p.Recipient,
-		Generation:    p.Generation,
-		Initial:       p.Initial,
-		PriorReissued: p.PriorReissued,
-		Checkpoint:    p.Checkpoint,
-		Amount:        p.Amount,
-		Survivors:     survivors,
-		ToDead:        toDead,
-		FromDead:      fromDead,
-		Final:         p.Final,
-		Compensable:   p.Compensable,
+		ClusterID:       p.ClusterID,
+		Dead:            p.Dead,
+		Recipient:       p.Recipient,
+		Generation:      p.Generation,
+		Initial:         p.Initial,
+		PriorReissued:   p.PriorReissued,
+		Checkpoint:      p.Checkpoint,
+		Amount:          p.Amount,
+		Survivors:       survivors,
+		PriorFencedDead: slices.Clone(p.PriorFencedDead),
+		ToDead:          toDead,
+		FromDead:        fromDead,
+		Final:           p.Final,
+		Compensable:     p.Compensable,
 	}
 	if _, err := t.upper(p.N); err != nil {
 		return FenceTombstone{}, err
@@ -110,24 +114,33 @@ func PlanWriteOff(p WriteOffPlan) (FenceTombstone, error) {
 	return t, nil
 }
 
+func (t FenceTombstone) complete(n int) bool {
+	return len(t.Survivors)+len(t.PriorFencedDead) == n-1
+}
+
 func (t FenceTombstone) upper(n int) (int64, error) {
 	if n <= 0 || t.Generation < 1 || t.Dead < 0 || t.Dead >= n || t.Recipient < 0 || t.Recipient >= n || t.Recipient == t.Dead || t.Initial < 0 || t.PriorReissued < 0 || t.PriorReissued > math.MaxInt64-t.Initial || len(t.ToDead) != n || len(t.FromDead) != n || t.ToDead[t.Dead] != 0 || t.FromDead[t.Dead] != 0 {
 		return 0, ErrContract
 	}
 	seen := make([]bool, n)
-	hasRecipient := false
+	seen[t.Dead] = true
 	for _, s := range t.Survivors {
-		if s < 0 || s >= n || s == t.Dead || seen[s] {
+		if s < 0 || s >= n || seen[s] {
 			return 0, ErrContract
 		}
 		seen[s] = true
-		if s == t.Recipient {
-			hasRecipient = true
-		}
 	}
-	// Strict majority quorum prevents split-brain partitions from issuing
-	// independent cuts for the same dead peer or mutually writing each other off.
-	if 2*len(t.Survivors) <= n || !hasRecipient {
+	if 2*len(t.Survivors) <= n || !seen[t.Recipient] {
+		return 0, ErrContract
+	}
+	for _, d := range t.PriorFencedDead {
+		if d < 0 || d >= n || seen[d] {
+			return 0, ErrContract
+		}
+		seen[d] = true
+	}
+	// A missing peer may already have consumed a transfer from Dead.
+	if t.Amount > 0 && !t.Compensable && !t.complete(n) {
 		return 0, ErrContract
 	}
 	// The dead node's credit also includes units earlier cuts reissued to it.
@@ -247,12 +260,16 @@ func (n *Node) applyCut(t FenceTombstone, comp bool) (c Contract, err error) {
 				return ErrContract
 			}
 		}
-		// Every survivor retires the edge. Only the named recipient books the
-		// checkpoint and the write-off, so summing all survivor ledgers is exact.
+		// A local freeze alone does not establish a previous write-off.
+		for _, d := range t.PriorFencedDead {
+			if e.Contracts[d] == nil {
+				return ErrContract
+			}
+		}
 		r := record{Kind: RecordWriteOff, A: int64(j), B: t.Generation, C: e.Witness[j]}
 		if e.ID == t.Recipient {
 			r.D, r.E = upper, t.Checkpoint
-			if t.Final {
+			if t.Final && t.complete(e.N) {
 				r.H = 1
 			}
 			if comp {

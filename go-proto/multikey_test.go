@@ -1335,14 +1335,15 @@ func TestMultiKeyPeerRebootClearsAvailAndKnown(t *testing.T) {
 		From: 1, To: 0, Epoch: 1, Q: 1,
 		Deltas: []KeyDelta{{KeyID: 1, Avail: 5}},
 	}))
-	if e.peers[1].avail[1] != 5 || !e.peers[1].known[1] {
-		t.Fatalf("expected peer 1 avail[1]=5 known=true, got avail=%d known=%t", e.peers[1].avail[1], e.peers[1].known[1])
+	p := &e.peers[1]
+	if p.avail[1] != 5 || p.q[1] == 0 {
+		t.Fatalf("expected peer 1 to report avail[1]=5, got avail=%d q=%d", p.avail[1], p.q[1])
 	}
 
 	// Peer 1 reboots into epoch 2 and sends a keepalive without key 1.
 	check(t, e.receive(MultiKeyFrame{From: 1, To: 0, Epoch: 2, Q: 1}))
-	if e.peers[1].avail[1] != 0 || e.peers[1].known[1] {
-		t.Fatalf("stale avail/known survived peer reboot: avail=%d known=%t", e.peers[1].avail[1], e.peers[1].known[1])
+	if p.avail[1] != 0 || p.q[1] > 0 {
+		t.Fatalf("stale control snapshot survived peer reboot: avail=%d q=%d", p.avail[1], p.q[1])
 	}
 }
 
@@ -1457,8 +1458,8 @@ func TestMultiKeySilentPeerHoldNeedNoDeadlock(t *testing.T) {
 // toward mkBackoffMax (2048 ticks).
 func TestMultiKeyRT6StaleAndHalfDuplexDoNotBalloonHoldTTL(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		advancingQ  bool
+		name       string
+		advancingQ bool
 	}{
 		{"replayed_stale_frame", false},
 		{"half_duplex_fresh_Q_no_probe_echo", true},

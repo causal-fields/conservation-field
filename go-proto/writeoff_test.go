@@ -25,6 +25,139 @@ func woConfig(id, n int, root string) Config {
 	}
 }
 
+func TestFinalReissueSurvivorComplement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		proofs int
+		want   int64
+	}{
+		{"missing_receipt", 3, 81},
+		{"full_complement", 4, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := scratch(t)
+			var nodes [5]*Node
+			for i := range nodes {
+				nodes[i] = start(t, woConfig(i, 5, root))
+			}
+			p, err := nodes[4].Transfer(3, 1)
+			check(t, err)
+			_, err = nodes[3].Receive(p)
+			check(t, err)
+			check(t, nodes[3].Consume(103, 21))
+			z, err := nodes[4].Seal(7)
+			check(t, err)
+			if len(z.Sales) != 0 {
+				t.Fatal("expected zero checkpoint")
+			}
+			check(t, nodes[4].Close())
+			var proofs []FreezeProof
+			for i := range 4 {
+				fp, err := nodes[i].FreezeDeadPeer(4)
+				check(t, err)
+				proofs = append(proofs, fp)
+			}
+			plan := WriteOffPlan{
+				ClusterID: woCluster, N: 5, Dead: 4, Recipient: 0, Generation: 7, Initial: 20,
+				Checkpoint: 0, Amount: 20, Proofs: proofs[:tc.proofs], Final: true,
+			}
+			if _, err := PlanWriteOff(plan); !errors.Is(err, ErrContract) {
+				t.Fatalf("reissue of 20 with %d proofs: %v", tc.proofs, err)
+			}
+			plan.Amount = 19
+			if tc.proofs == 3 {
+				if _, err := PlanWriteOff(plan); !errors.Is(err, ErrContract) {
+					t.Fatalf("unproven reissue of 19: %v", err)
+				}
+				plan.Amount = 0
+			}
+			cut, err := PlanWriteOff(plan)
+			check(t, err)
+			if tc.proofs == 3 {
+				bad := cut
+				bad.Amount = 20
+				if _, err := nodes[0].ApplyFencedWriteOff(bad); !errors.Is(err, ErrContract) {
+					t.Fatalf("incomplete cut applied directly: %v", err)
+				}
+				bad.PriorFencedDead = []int{3}
+				if _, err := nodes[0].ApplyFencedWriteOff(bad); !errors.Is(err, ErrContract) {
+					t.Fatalf("live peer counted as previously written off: %v", err)
+				}
+			}
+			for _, i := range cut.Survivors {
+				book, err := nodes[i].ApplyFencedWriteOff(cut)
+				check(t, err)
+				if i == 0 && (book.Reissued != plan.Amount || book.ProvablyUnspent != plan.Amount) {
+					t.Fatal("incorrect proven credit", book)
+				}
+			}
+			for i := range 3 {
+				check(t, nodes[i].Consume(100+int64(i), state(t, nodes[i]).Available))
+			}
+			var total int64
+			for i, node := range nodes {
+				check(t, node.Close())
+				ledger, err := AuditWAL(woConfig(i, 5, root).Dir, i, 5, 20)
+				check(t, err)
+				total += ledger.Consumed
+			}
+			t.Logf("proofs=%d reissued=%d consumed=%d/100", tc.proofs, plan.Amount, total)
+			if total != tc.want {
+				t.Fatalf("consumed %d, want %d", total, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinalReissuePriorFencedPeer(t *testing.T) {
+	root := scratch(t)
+	var nodes [5]*Node
+	for i := range nodes {
+		nodes[i] = start(t, woConfig(i, 5, root))
+	}
+	p, err := nodes[3].Transfer(4, 1)
+	check(t, err)
+	_, err = nodes[4].Receive(p)
+	check(t, err)
+	for _, dead := range []int{4, 3} {
+		plan := WriteOffPlan{
+			ClusterID: woCluster, N: 5, Dead: dead, Recipient: 0, Generation: int64(5 - dead),
+			Initial: 20, Final: true, Amount: 21,
+		}
+		_, err := nodes[dead].Seal(plan.Generation)
+		check(t, err)
+		check(t, nodes[dead].Close())
+		for i := range dead {
+			fp, err := nodes[i].FreezeDeadPeer(dead)
+			check(t, err)
+			plan.Proofs = append(plan.Proofs, fp)
+		}
+		if dead == 3 {
+			plan.Amount = 20
+			plan.PriorFencedDead = []int{4}
+			if _, err := PlanWriteOff(plan); !errors.Is(err, ErrContract) {
+				t.Fatalf("missing prior receipt accepted: %v", err)
+			}
+			plan.PriorFromDead = []int64{0, 0, 0, 0, 1}
+			if _, err := PlanWriteOff(plan); !errors.Is(err, ErrContract) {
+				t.Fatalf("prior receipt ignored: %v", err)
+			}
+			plan.Amount = 19
+			check(t, nodes[0].Close())
+			nodes[0] = reopen(t, woConfig(0, 5, root))
+		}
+		cut, err := PlanWriteOff(plan)
+		check(t, err)
+		for _, i := range cut.Survivors {
+			_, err := nodes[i].ApplyFencedWriteOff(cut)
+			check(t, err)
+		}
+	}
+	if got := state(t, nodes[0]).Available; got != 60 {
+		t.Fatalf("available after both cuts = %d, want 60", got)
+	}
+}
+
 func TestPermanentDiskBurnContracts(t *testing.T) {
 	bin := buildNode(t)
 	for _, terminal := range []bool{false, true} {
