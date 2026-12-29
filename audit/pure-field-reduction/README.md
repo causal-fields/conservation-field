@@ -113,3 +113,9 @@ python3 -I audit/pure-field-reduction/check_flux.py | diff -u audit/pure-field-r
 - [标量账本配置](../../formal/ConservationField.cfg)为三节点、总额 3、累计转出上限 3。[核销配置](../../formal/ConservationFieldWriteOff.cfg)为三节点、总额 3、累计转出上限 2，检查点缺口、单节点与全局敞口上限各 1，启用两阶段冻结。两者检查安全性，不以时钟或调度公平性保证最终交付。单边算例没有套用这些预算。
 - [仓库已披露](../../README.zh-CN.md#L287-L292)外部线性一致性与不可逆隔离前提。既有反例说明缺少这些前提或完整证据时，库接口本身的检查不足。未验证真实跨机故障、物理坏盘、多进程封口分散、长期分区下的活性或无界请求历史回收。缺少传播或终局证据时，安全代价可能是永久冻结。
 - 实施任何化简前，应以相同输入、故障顺序和调度步数分别重放原版与候选版，逐步核对受理结果、发包、WAL、重开状态和公开统计，再分别测试共享与逐键模式。库内等价仍需多进程验证。若变更协议动作或活性假设，应同步补齐正向配置及单开关负对照。
+
+## 补充审查 · 容量与执行尝试
+
+[无共享汇点的容量实验](no-shared-sink/README.md)把实际工作、持久预留和已停止但尚未释放的份额分开核算。先复现正常转移和接收端重启，再逐条验证超时补发、重复释放、旧应答重用、误退转出和证据灭失。
+
+配套核对可参阅[执行与撤销资格](https://github.com/causal-fields/causal-queue-field/blob/audit/pure-field-reduction/audit/pure-field-reduction/no-shared-sink/README.md) · [共享汇点的作用范围](https://github.com/causal-fields/field-engine/blob/audit/pure-field-reduction/audit/pure-field-reduction/no-shared-sink/README.md)。

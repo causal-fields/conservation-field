@@ -1,0 +1,14 @@
+initial=(1, 1) states=7584 max_active=2 both_nodes_active=True debt=True replay=True stopped_held=True
+initial=(1, 0) states=1400 max_active=1 both_nodes_active=False debt=True replay=True stopped_held=True
+timeout active=2 capacity=1: reserve(0) -> start_once(0) -> timeout_reissue(1) -> reserve(2) -> start_once(2)
+repeat_release active=2 capacity=1: reserve(0) -> start_once(0) -> stop(0) -> prove_stop(0) -> release_again(0) -> reserve(1) -> start_once(1) -> send(0) -> receive(1,1) -> reserve(2) -> start_once(2)
+reply_as_launch active=2 capacity=1: reserve(0) -> start_once(0) -> stop(0) -> prove_stop(0) -> reuse_OK(0) -> reserve(1) -> start_once(1)
+send_as_release active=2 capacity=1: send(0) -> refund_sender(0) -> reserve(0) -> start_once(0) -> receive(1,1) -> reserve(2) -> start_once(2)
+replace_lost active=2 capacity=1: reserve(0) -> start_once(0) -> lose_disk(0) -> replace_unknown(1) -> reserve(2) -> start_once(2)
+restart_example (active,free_at_1) before_restart..proof: [(2, 0), (2, -1), (2, 0), (1, 0), (1, 1)]
+late_after_loss active=2 capacity=1: send(0) -> lose_disk(0) -> replace_unknown(1) -> receive(1,1) -> reserve(2) -> start_once(2) -> reserve(3) -> start_once(3)
+protected=(3, 2, 2, 1) failures_at_most=0 subsets=1 floor=8
+protected=(3, 2, 2, 1) failures_at_most=1 subsets=5 floor=5
+protected=(3, 2, 2, 1) failures_at_most=2 subsets=11 floor=3
+same_effect attempts=2 joined=1 additive=2
+checks=PASS
